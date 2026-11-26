@@ -1,0 +1,4 @@
+option('blobs', type : 'feature', value : 'auto',
+  description : 'Assemble the 68000 instruction buffer snippets (needs a m68k cross toolchain)')
+option('m68k_cross_prefix', type : 'string', value : 'm68k-linux-gnu-',
+  description : 'Prefix of the m68k cross toolchain used for the snippets')

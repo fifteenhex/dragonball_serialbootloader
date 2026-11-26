@@ -1,0 +1,8 @@
+[wrap-git]
+url = https://github.com/kstenerud/Musashi.git
+revision = 313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd
+depth = 1
+patch_directory = musashi
+
+[provide]
+musashi = musashi_dep

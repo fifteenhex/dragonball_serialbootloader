@@ -1,5 +1,5 @@
 #define __ASSEMBLY__
-#include "../headers/gpio.h"
+#include "gpio.h"
 
 lea.l	PDDATA, %a4
 mov.b	#1, %d7

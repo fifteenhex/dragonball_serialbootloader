@@ -1,0 +1,34 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+
+    strategy:
+      matrix:
+        blobs: [enabled, disabled]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: sudo apt-get update && sudo apt-get install -y meson ninja-build gcc-m68k-linux-gnu binutils-m68k-linux-gnu
+
+      - run: meson setup build -Dblobs=${{ matrix.blobs }}
+
+      - run: ninja -C build
+
+      # the checked in copy must match what the snippet assembles to
+      - if: matrix.blobs == 'enabled'
+        run: diff -u readbytes_prebuilt.c build/readbytes.c
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bootloader-blobs-${{ matrix.blobs }}
+          path: |
+            build/bootloader
+            build/*.bin
+          if-no-files-found: ignore
