@@ -1,0 +1,42 @@
+/*
+ * MC68VZ328 UARTs (MC68VZ328 User's Manual, chapter 14)
+ */
+#ifndef UART_H
+#define UART_H
+
+#define USTCNT1		0xFFFFF900
+#define UBAUD1		0xFFFFF902
+#define URX1		0xFFFFF904
+#define UTX1		0xFFFFF906
+#define UMISC1		0xFFFFF908
+#define NIPR1		0xFFFFF90A
+
+#define USTCNT2		0xFFFFF910
+#define UBAUD2		0xFFFFF912
+#define URX2		0xFFFFF914
+#define UTX2		0xFFFFF916
+#define UMISC2		0xFFFFF918
+#define NIPR2		0xFFFFF91A
+#define HMARK		0xFFFFF91C
+
+/* URX high byte */
+#define URX_FIFO_FULL	0x8000
+#define URX_FIFO_HALF	0x4000
+#define URX_DATA_READY	0x2000
+#define URX_OLD_DATA	0x1000
+#define URX_OVRUN	0x0800
+#define URX_FRAME_ERROR	0x0400
+#define URX_BREAK	0x0200
+#define URX_PARITY_ERROR	0x0100
+
+/* UTX high byte */
+#define UTX_FIFO_EMPTY	0x8000
+#define UTX_FIFO_HALF	0x4000
+#define UTX_TX_AVAIL	0x2000
+#define UTX_SEND_BREAK	0x1000
+#define UTX_NOCTS	0x0800
+#define UTX_BUSY	0x0400
+#define UTX_CTS_STAT	0x0200
+#define UTX_CTS_DELTA	0x0100
+
+#endif

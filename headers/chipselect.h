@@ -1,0 +1,99 @@
+/*
+ * MC68VZ328 chip-select logic (MC68VZ328 User's Manual, chapter 6)
+ */
+#ifndef CHIPSELECT_H
+#define CHIPSELECT_H
+
+/* group base registers hold A28..A14 in bits 15..1 */
+#define CSGBA		0xFFFFF100
+#define CSGBB		0xFFFFF102
+#define CSGBC		0xFFFFF104
+#define CSGBD		0xFFFFF106
+#define CHIPSELECTBASE(addr)	(((addr) >> 13) & 0xFFFE)
+
+#define CSUGBA		0xFFFFF108
+#define CSCTRL1		0xFFFFF10A
+
+#define CSA		0xFFFFF110
+#define CSB		0xFFFFF112
+#define CSC		0xFFFFF114
+#define CSD		0xFFFFF116
+#define EMUCS		0xFFFFF118
+
+/* common to CSA..CSD */
+#define CS_EN		0x0001
+#define CS_SIZ(n)	(((n) & 0x7) << 1)
+/* WS3-1 = n gives 2n + WS0 wait states, 7 = external DTACK */
+#define CS_WS31(n)	(((n) & 0x7) << 4)
+#define CS_BSW		0x0080
+#define CS_FLASH	0x0100
+#define CS_RO		0x8000
+
+/* CSA and CSB sizes */
+#define CS_SIZ_128KBYTE	CS_SIZ(0)
+#define CS_SIZ_256KBYTE	CS_SIZ(1)
+#define CS_SIZ_512KBYTE	CS_SIZ(2)
+#define CS_SIZ_1MBYTE	CS_SIZ(3)
+#define CS_SIZ_2MBYTE	CS_SIZ(4)
+#define CS_SIZ_4MBYTE	CS_SIZ(5)
+#define CS_SIZ_8MBYTE	CS_SIZ(6)
+#define CS_SIZ_16MBYTE	CS_SIZ(7)
+
+#define CSA_EN		CS_EN
+#define CSA_BSW		CS_BSW
+#define CSA_FLASH	CS_FLASH
+#define CSA_RO		CS_RO
+#define CSA_WS31_12	CS_WS31(6)
+#define CSA_SIZ_128KBYTE	CS_SIZ_128KBYTE
+#define CSA_SIZ_256KBYTE	CS_SIZ_256KBYTE
+#define CSA_SIZ_512KBYTE	CS_SIZ_512KBYTE
+#define CSA_SIZ_1MBYTE	CS_SIZ_1MBYTE
+#define CSA_SIZ_2MBYTE	CS_SIZ_2MBYTE
+#define CSA_SIZ_4MBYTE	CS_SIZ_4MBYTE
+#define CSA_SIZ_8MBYTE	CS_SIZ_8MBYTE
+#define CSA_SIZ_16MBYTE	CS_SIZ_16MBYTE
+
+#define CSB_EN		CS_EN
+#define CSB_BSW		CS_BSW
+#define CSB_FLASH	CS_FLASH
+#define CSB_RO		CS_RO
+#define CSB_WS31_12	CS_WS31(6)
+#define CSB_SIZ_128KBYTE	CS_SIZ_128KBYTE
+#define CSB_SIZ_256KBYTE	CS_SIZ_256KBYTE
+#define CSB_SIZ_512KBYTE	CS_SIZ_512KBYTE
+#define CSB_SIZ_1MBYTE	CS_SIZ_1MBYTE
+#define CSB_SIZ_2MBYTE	CS_SIZ_2MBYTE
+#define CSB_SIZ_4MBYTE	CS_SIZ_4MBYTE
+#define CSB_SIZ_8MBYTE	CS_SIZ_8MBYTE
+#define CSB_SIZ_16MBYTE	CS_SIZ_16MBYTE
+
+#define CSD_EN		CS_EN
+#define CSD_BSW		CS_BSW
+#define CSD_FLASH	CS_FLASH
+#define CSD_DRAM	0x0200
+#define CSD_COMB	0x0400
+#define CSD_RO		CS_RO
+#define CSD_WS31_12	CS_WS31(6)
+/* CSC and CSD sizes, the second figure is with CSCTRL1_DSIZ3 and DRAM */
+#define CSD_SIZ_32K8MBYTE	CS_SIZ(0)
+#define CSD_SIZ_64K16MBYTE	CS_SIZ(1)
+#define CSD_SIZ_128KBYTE	CS_SIZ(2)
+#define CSD_SIZ_256KBYTE	CS_SIZ(3)
+#define CSD_SIZ_512KBYTE	CS_SIZ(4)
+#define CSD_SIZ_1MBYTE		CS_SIZ(5)
+#define CSD_SIZ_2MBYTE		CS_SIZ(6)
+#define CSD_SIZ_4MBYTE		CS_SIZ(7)
+
+#define CSCTRL1_BUPS2	0x0001
+#define CSCTRL1_CUPS2	0x0004
+#define CSCTRL1_DUPS2	0x0010
+#define CSCTRL1_DSIZ3	0x0040
+#define CSCTRL1_AWSO	0x0100	/* WS0 for CSA */
+#define CSCTRL1_BWSO	0x0200
+#define CSCTRL1_CWSO	0x0400
+#define CSCTRL1_DWSO	0x0800
+#define CSCTRL1_EWSO	0x1000
+#define CSCTRL1_SR16	0x2000
+#define CSCTRL1_EUPEN	0x4000
+
+#endif

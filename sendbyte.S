@@ -1,5 +1,5 @@
 #define __ASSEMBLY__
-#include "../headers/uart.h"
+#include "uart.h"
 
 lea.l	UTX1, %a4
 waitfortx:

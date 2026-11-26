@@ -1,5 +1,5 @@
 #define __ASSEMBLY__
-#include "../headers/uart.h"
+#include "uart.h"
 
 mov.w	#0xffff, %d7
 lea.l	0xAAAAAAAA, %a6

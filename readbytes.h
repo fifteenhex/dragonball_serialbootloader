@@ -1,1 +1,2 @@
-uint8_t _binary_instrbuffer_readbytes_start[32];
+#include <stdint.h>
+extern uint8_t _binary_instrbuffer_readbytes_start[32];

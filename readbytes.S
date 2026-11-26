@@ -1,5 +1,5 @@
 #define __ASSEMBLY__
-#include "../headers/uart.h"
+#include "uart.h"
 
 lea.l	0xAAAAAAAA, %a5
 lea.l	0xAAAAAAAA, %a6

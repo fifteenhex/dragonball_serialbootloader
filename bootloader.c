@@ -16,16 +16,16 @@
 #include <assert.h>
 
 #include "readbytes.h"
-#include "../headers/bootloader.h"
-#include "../headers/systemcontrol.h"
-#include "../headers/gpio.h"
-#include "../headers/dramcontroller.h"
-#include "../headers/chipselect.h"
-#include "../headers/ice.h"
-#include "../headers/rtc.h"
-#include "../headers/interruptcontroller.h"
+#include "bootloader.h"
+#include "systemcontrol.h"
+#include "gpio.h"
+#include "dramcontroller.h"
+#include "chipselect.h"
+#include "ice.h"
+#include "rtc.h"
+#include "interruptcontroller.h"
 
-#include "Musashi/m68k.h"
+#include "m68k.h"
 
 static int uartfd;
 
@@ -725,7 +725,7 @@ unsigned int m68k_read_disassembler_16(unsigned int address) {
 unsigned int m68k_read_disassembler_32(unsigned int address) {
 	uint8_t lon[4];
 	readmemory(uartfd, address, 4, lon);
-	return (lon[0] << 24) | (lon[1] << 16) | (lon[3] << 8) | lon[4];
+	return (lon[0] << 24) | (lon[1] << 16) | (lon[2] << 8) | lon[3];
 }
 
 static void cmd_disassemble(char* command) {
