@@ -1,0 +1,12 @@
+# Musashi's CPU core, for running 68000 code in tests. Separate from
+# musashi.wrap: meson applies a wrap's patch files only when it first
+# fetches the subproject.
+[wrap-git]
+url = https://github.com/kstenerud/Musashi.git
+revision = 313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd
+depth = 1
+directory = musashi-cpu
+patch_directory = musashi-cpu
+
+[provide]
+musashi-cpu = musashi_cpu_dep
