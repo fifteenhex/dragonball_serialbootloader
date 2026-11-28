@@ -726,7 +726,7 @@ static void printhelp() {
 			"ub\t- upload binary:\t<start address> <file>\n"
 			"fi\t- flash info: the board's flash chips, or the chip at:\t[<address>]\n"
 			"fe\t- flash erase:\t<start address> <len>\n"
-			"fu\t- flash upload: write a file (U-Boot) at the flash base:\t<file>\n"
+			"fu\t- flash upload: write a file at the flash base (U-Boot) or at:\t<file> [<address>]\n"
 			"ue\t- upload elf\n"
 			"fw\t- flash write, from RAM:\t<src start> <dst start> <len>\n"
 			"d\t- disassemble:\t<start address> <len>\n"
@@ -1547,20 +1547,24 @@ static void cmd_flashwrite(char* command) {
 		printf("flash write FAILED\n");
 }
 
-/* A file (U-Boot) into the flash at its base, through FLASH_BUFFER */
+/* A file into the flash at its base (U-Boot) or at addr, through FLASH_BUFFER */
 static void cmd_flashupload(char* command) {
-	static uint8_t data[4 * 1024 * 1024];
+	static uint8_t data[8 * 1024 * 1024];
 	struct flashresult r;
 	char file[256];
+	uint32_t addr = 0;
 	FILE* f;
 	size_t len;
 
-	if (sscanf(command + 2, " %255[^\n]", file) != 1) {
-		printf("fu FILE\n");
+	int args = sscanf(command + 2, " %255s 0x%"SCNx32, file, &addr);
+	if (args < 1) {
+		printf("fu FILE [0xADDR]\n");
 		return;
 	}
 	if (!flash_ready())
 		return;
+	if (args < 2)
+		addr = chip[0].base;
 	f = fopen(file, "r");
 	if (!f) {
 		printf("failed to open \"%s\"\n", file);
@@ -1568,9 +1572,9 @@ static void cmd_flashupload(char* command) {
 	}
 	len = fread(data, 1, sizeof(data), f);
 	fclose(f);
-	if (len > flash_end() - chip[0].base) {
-		printf("%zu bytes do not fit in %"PRIu32"K of flash\n", len,
-				(flash_end() - chip[0].base) / 1024);
+	if (addr < chip[0].base || addr >= flash_end() || len > flash_end() - addr) {
+		printf("%zu bytes at 0x%08"PRIx32" do not fit in the flash (0x%08"PRIx32"-0x%08"PRIx32")\n",
+				len, addr, chip[0].base, flash_end() - 1);
 		return;
 	}
 	if (uploadfile(FLASH_BUFFER, file) != (int) len)
@@ -1590,8 +1594,8 @@ static void cmd_flashupload(char* command) {
 				r.crc, crc32_buf(0, data, len));
 		return;
 	}
-	if (flash_write(FLASH_BUFFER, chip[0].base, len))
-		printf("%s is in the flash at 0x%08"PRIx32"\n", file, chip[0].base);
+	if (flash_write(FLASH_BUFFER, addr, len))
+		printf("%s is in the flash at 0x%08"PRIx32"\n", file, addr);
 	else
 		printf("flash write FAILED\n");
 }

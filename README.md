@@ -74,7 +74,7 @@ command set. The work is done on the board by `progs/flashprog.c`.
 | `fi [0xADDR]` | the chip's IDs, size, command set and blocks; at ADDR instead to look for another chip |
 | `fe 0xADDR LEN` | erase the blocks the range touches |
 | `fw 0xSRC 0xDST LEN` | from RAM to the flash: erase, program, compare CRCs |
-| `fu FILE` | write a file (U-Boot) at the flash base, through RAM at 0x100000 |
+| `fu FILE [0xADDR]` | write a file at the flash base (U-Boot), or at ADDR, through RAM at 0x100000 |
 
 `fu` checks the upload's CRC in RAM against the file's before writing,
 and the flash's after. A U-Boot built for the board starts from the
