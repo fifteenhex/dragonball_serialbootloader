@@ -12,8 +12,10 @@
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <poll.h>
 #include <assert.h>
+#include <getopt.h>
 
 #include "readbytes.h"
 #include "bootloader.h"
@@ -27,7 +29,12 @@
 
 #include "m68k.h"
 
+#ifdef HAVE_LIBCRUMPET
+#include "target_crumpet.h"
+#endif
+
 static int uartfd;
+static bool usecrumpet;
 
 #define DATABRECORDLEN(payloadlen) (8 + 2 + (payloadlen * 2) + 1 +1)
 #define BRECORDMAXPAYLOAD 0xff
@@ -376,6 +383,14 @@ static void uartsetup(int uartfd, tcflag_t baud) {
 	tio.c_lflag = 0;
 	tcflush(uartfd, TCIFLUSH);
 	tcsetattr(uartfd, TCSANOW, &tio);
+#ifdef HAVE_LIBCRUMPET
+	/* the crumpet's UART ignores what the tty asks for, it is told directly */
+	if (usecrumpet && !crumpet_target_baud(baud == B115200 ? 115200 :
+			baud == B38400 ? 38400 : 19200)) {
+		crumpet_target_close();
+		exit(1);
+	}
+#endif
 }
 
 static void speedup(int uartfd) {
@@ -827,22 +842,127 @@ static bool parsecmd(char* command) {
 	return ret;
 }
 
+static void usage(const char *prog) {
+	printf("usage: %s [-h] [-c [BOARD]|--crumpet[=BOARD]] [--power=PIN[:LEVEL]|none]\n"
+			"          [--reset=PIN|none] [--emubrk=PIN|none]\n"
+			"\n"
+			"Without -c the board is on /dev/ttyUSB0 and is reset by hand.\n"
+			"-c drives it through a crumpet (BOARD: its id or name, when\n"
+			"there are several): its serial port 0 (PA2/PA3) is the UART,\n"
+			"and it power cycles the board with EMUBRK low to get into\n"
+			"bootstrap mode. PIN is a crumpet pin (PB3) or a name given\n"
+			"with crumpet.py name set; the defaults are the pins named\n"
+			"power, reset and emubrk, else PB3, PA4 and PA5. RESET and\n"
+			"EMUBRK are driven open drain. LEVEL is what turns the power\n"
+			"on, 1 if left out.\n"
+#ifndef HAVE_LIBCRUMPET
+			"\nThis build has no libcrumpet, so no -c.\n"
+#endif
+			, prog);
+}
+
 int main(int argc, char** argv) {
 
+	static const struct option options[] = {
+		{ "crumpet", optional_argument, NULL, 'c' },
+		{ "power", required_argument, NULL, 'P' },
+		{ "reset", required_argument, NULL, 'R' },
+		{ "emubrk", required_argument, NULL, 'E' },
+		{ "help", no_argument, NULL, 'h' },
+		{ NULL, 0, NULL, 0 } };
+	const char *board = NULL, *power = NULL, *reset = NULL, *emubrk = NULL;
+	bool manualreset = true;
 	char buff[64];
 
-	int len;
+	int len, opt;
 
-	uartfd = open("/dev/ttyUSB0", O_RDWR | O_NOCTTY);
-	if (uartfd < 0) {
-		printf("failed to open uart\n");
+	while ((opt = getopt_long(argc, argv, "c::h", options, NULL)) != -1) {
+		switch (opt) {
+		case 'c':
+			usecrumpet = true;
+			board = optarg;
+			/* -c BOARD as well as -cBOARD and --crumpet=BOARD */
+			if (!board && optind < argc && argv[optind][0] != '-')
+				board = argv[optind++];
+			break;
+		case 'P':
+			power = optarg;
+			break;
+		case 'R':
+			reset = optarg;
+			break;
+		case 'E':
+			emubrk = optarg;
+			break;
+		case 'h':
+			usage(argv[0]);
+			return 0;
+		default:
+			usage(argv[0]);
+			return 1;
+		}
+	}
+	if (optind != argc) {
+		usage(argv[0]);
 		return 1;
+	}
+	if (!usecrumpet && (power || reset || emubrk)) {
+		printf("--power, --reset and --emubrk go with -c\n");
+		return 1;
+	}
+
+	if (usecrumpet) {
+#ifdef HAVE_LIBCRUMPET
+		struct crumpet_target_pins pins = { power, reset, emubrk };
+
+		uartfd = crumpet_target_open(board, &pins);
+		if (uartfd < 0)
+			return 1;
+#else
+		(void) board;
+		printf("built without libcrumpet, -c is not available\n");
+		return 1;
+#endif
+	} else {
+		uartfd = open("/dev/ttyUSB0", O_RDWR | O_NOCTTY);
+		if (uartfd < 0) {
+			printf("failed to open uart\n");
+			return 1;
+		}
 	}
 
 	uartsetup(uartfd, B19200);
 
-	printf("press reset button now!\n");
-	sleep(15);
+#ifdef HAVE_LIBCRUMPET
+	if (usecrumpet) {
+		printf("resetting the board into bootstrap mode\n");
+		switch (crumpet_target_bootstrap()) {
+		case 0:
+			manualreset = false;
+			break;
+		case 1:
+			printf("no power or reset pin on the crumpet, ");
+			if (!crumpet_target_emubrk(true)) {
+				crumpet_target_close();
+				return 1;
+			}
+			break;
+		default:
+			crumpet_target_close();
+			return 1;
+		}
+	}
+#endif
+	if (manualreset) {
+		printf("press reset button now!\n");
+		sleep(15);
+#ifdef HAVE_LIBCRUMPET
+		if (usecrumpet && !crumpet_target_emubrk(false)) {
+			crumpet_target_close();
+			return 1;
+		}
+#endif
+	}
 	printf("starting bootloader init\n");
 
 	write(uartfd, ".", 1);
@@ -895,7 +1015,12 @@ int main(int argc, char** argv) {
 		exit = !parsecmd(cmdbuff);
 	}
 
-	close(uartfd);
+#ifdef HAVE_LIBCRUMPET
+	if (usecrumpet)
+		crumpet_target_close();
+	else
+#endif
+		close(uartfd);
 
 	return 0;
 }

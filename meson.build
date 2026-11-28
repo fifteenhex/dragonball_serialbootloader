@@ -41,8 +41,22 @@ else
   readbytes_c = files('readbytes_prebuilt.c')
 endif
 
+# A crumpet can stand in for the USB serial adapter and the reset button
+# (-c). libcrumpet comes installed (pkg-config) or as a subproject: put or
+# link crumpet's libcrumpet directory at subprojects/libcrumpet.
+crumpet_dep = dependency('libcrumpet', required : get_option('crumpet'),
+  fallback : ['libcrumpet', 'libcrumpet_dep'])
+
+sources = ['bootloader.c', readbytes_c]
+c_args = []
+if crumpet_dep.found()
+  sources += 'target_crumpet.c'
+  c_args += '-DHAVE_LIBCRUMPET'
+endif
+
 executable('bootloader',
-  'bootloader.c', readbytes_c,
+  sources,
+  c_args : c_args,
   include_directories : [headers, include_directories('.')],
-  dependencies : musashi_dep,
+  dependencies : [musashi_dep, crumpet_dep],
   install : true)
