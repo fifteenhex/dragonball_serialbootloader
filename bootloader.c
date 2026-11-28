@@ -370,13 +370,19 @@ static void readmemoryblock(int uartfd, uint32_t address, int len,
 	runinstructionbuffer(uartfd, len, dest, -1, NULL);
 }
 
+/*
+ * A block comes back in writeandreadbackwithdifference()'s buffer, which
+ * holds a b-record and not much more, so read 256 bytes at a time
+ */
+#define READBLOCK 256
+
 static uint8_t readmemory(int uartfd, uint32_t address, int len, uint8_t* dest) {
-	int remainder = len % 0x7fff;
+	int remainder = len % READBLOCK;
 	len -= remainder;
-	for (int i = 0; i < len; i += 0x7fff) {
-		readmemoryblock(uartfd, address, 0x7fff, dest);
-		address += 0x7fff;
-		dest += 0x7fff;
+	for (int i = 0; i < len; i += READBLOCK) {
+		readmemoryblock(uartfd, address, READBLOCK, dest);
+		address += READBLOCK;
+		dest += READBLOCK;
 	}
 	if (remainder > 0)
 		readmemoryblock(uartfd, address, remainder, dest);
