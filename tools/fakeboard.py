@@ -12,7 +12,7 @@ sends the bytes it would, or follows a jmp there. SDCTRL's IP and MR
 command bits clear themselves.
 
 Code it is told to run is recognised, not run: memtest answers as it
-would with good memory, flashprog as it would with a 2M AMD flash
+would with good memory, flashprog as it would with 8M AMD chips
 (tests/memtest_sim.c and tests/flashprog_sim.c run the real things), and
 rt's program says 'D' after as long as its loop takes at 16.58 MHz.
 Nothing else is emulated.
@@ -108,19 +108,24 @@ def param(load, i):
     return int.from_bytes(bytes(read(a + j) for j in range(4)), "big")
 
 
-# The flash flashprog finds: 2M, AMD command set, 8 blocks of 8K then 31 of 64K
-FLASH_ID = [0x0001, 0x2249] + [0] * 14
+# The flash chips flashprog finds, one at any address: the board's
+# Spansion 8M, AMD command set, 128 blocks of 64K
+CHIP_SIZE = 8 << 20
+FLASH_ID = [0x0001, 0x227e] + [0] * 12 + [0x2213, 0x2201]
 FLASH_CFI = [0] * 0x50
 FLASH_CFI[0x10:0x1b] = [ord("Q"), ord("R"), ord("Y"), 0x02, 0, 0x40, 0, 0, 0, 0, 0]
-FLASH_CFI[0x27:0x2d] = [0x15, 0x01, 0x00, 0x05, 0x00, 0x02]
-FLASH_CFI[0x2d:0x35] = [0x07, 0x00, 0x20, 0x00, 0x1e, 0x00, 0x00, 0x01]
+FLASH_CFI[0x27:0x2d] = [0x17, 0x02, 0x00, 0x05, 0x00, 0x01]
+FLASH_CFI[0x2d:0x31] = [0x7f, 0x00, 0x00, 0x01]
 FLASH_CFI[0x40:0x50] = [ord("P"), ord("R"), ord("I"), ord("1"), ord("3"),
-                        0x0c, 0x02, 0x01, 0x01, 0x04, 0, 0, 0, 0xb5, 0xc5, 0x02]
+                        0x10, 0x02, 0x01, 0x00, 0x08, 0, 0, 0, 0xb5, 0xc5, 0x05]
 
 
 def flashprog(load):
-    op, addr, length, src = (param(load, i) for i in (0, 3, 4, 5))
+    op, base, addr, length, src = (param(load, i) for i in (0, 2, 3, 4, 5))
     out = b"S"
+    if op in (2, 3) and not (base <= addr and addr + length <= base + CHIP_SIZE):
+        # the commands would go to the wrong chip
+        return out + b"F\x02" + addr.to_bytes(4, "big") + bytes(8) + b"E"
     if op == 1:
         out += b"I" + b"".join(w.to_bytes(2, "big") for w in FLASH_ID)
         out += b"Q" + b"".join(w.to_bytes(2, "big") for w in FLASH_CFI[0x10:0x50])

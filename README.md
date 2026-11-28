@@ -71,7 +71,7 @@ command set. The work is done on the board by `progs/flashprog.c`.
 
 | Command | |
 |---------|-|
-| `fi` | the chip's IDs, size, command set and blocks |
+| `fi [0xADDR]` | the chip's IDs, size, command set and blocks; at ADDR instead to look for another chip |
 | `fe 0xADDR LEN` | erase the blocks the range touches |
 | `fw 0xSRC 0xDST LEN` | from RAM to the flash: erase, program, compare CRCs |
 | `fu FILE` | write a file (U-Boot) at the flash base, through RAM at 0x100000 |
@@ -107,8 +107,8 @@ bootloader gets its registers back.
 `tools/fakeboard.py` is a pretend board in bootstrap mode on a pty
 (`bootloader --port=` what it prints), for trying the tool without one;
 `--emirq` starts it with that interrupt latched, and `--memfail` makes
-the memory test report a failure. It answers the flash operations as a
-2M AMD chip.
+the memory test report a failure. It answers the flash operations as
+8M AMD chips, one at any address.
 
 ## With a crumpet
 
