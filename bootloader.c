@@ -36,6 +36,17 @@
 static int uartfd;
 static bool usecrumpet;
 
+/* Give the serial port (or the crumpet) back and stop */
+static void bail(void) {
+#ifdef HAVE_LIBCRUMPET
+	if (usecrumpet)
+		crumpet_target_close();
+	else
+#endif
+		close(uartfd);
+	exit(1);
+}
+
 #define DATABRECORDLEN(payloadlen) (8 + 2 + (payloadlen * 2) + 1 +1)
 #define BRECORDMAXPAYLOAD 0xff
 #define BIGGESTBRECORD (DATABRECORDLEN(BRECORDMAXPAYLOAD))
@@ -166,6 +177,27 @@ static uint8_t writeuart[] = { 0x3e, 0x3c, 0x00, 0x00, //
 
 //#define PROTOCOLDEBUG
 
+/* How long the board may stay silent while a b-record is being echoed */
+#define ECHOTIMEOUT_MS 5000
+
+/* What came back for the last b-record */
+static char lastecho[BIGGESTBRECORD + 1];
+
+static void printescaped(const char* buff, int len) {
+	for (int i = 0; i < len; i++) {
+		unsigned char ch = buff[i];
+		if (ch == '\n')
+			printf("\\n");
+		else if (ch == '\r')
+			printf("\\r");
+		else if (ch < 0x20 || ch > 0x7e)
+			printf("\\x%02x", ch);
+		else
+			putchar(ch);
+	}
+	printf("\n");
+}
+
 static uint8_t writeandreadbackwithdifference(int uartfd, char* buff, int len,
 		int readbackdifference, uint8_t* outputbuff, int inputlen,
 		uint8_t* inputbuff) {
@@ -189,11 +221,21 @@ static uint8_t writeandreadbackwithdifference(int uartfd, char* buff, int len,
 	int r = 0;
 
 	struct pollfd uartpollfd;
-	uartpollfd.fd = 0;
+	uartpollfd.fd = uartfd;
 	uartpollfd.events = POLLIN;
 
 	while (totalread < totalneeded) {
-		poll(&uartpollfd, 1, 10);
+		int ready = poll(&uartpollfd, 1, ECHOTIMEOUT_MS);
+		if (ready == 0) {
+			printf("\nno reply from the board for %d ms\n  sent: ",
+					ECHOTIMEOUT_MS);
+			printescaped(buff, len);
+			printf("  got %d of %d bytes back: ", totalread, totalneeded);
+			printescaped(c, totalread);
+			bail();
+		}
+		if (ready < 0)
+			continue;
 		if ((r = read(uartfd, &(c[totalread]), totalneeded - totalread)) > 0) {
 			totalread += r;
 #ifdef PROTOCOLDEBUG
@@ -206,7 +248,7 @@ static uint8_t writeandreadbackwithdifference(int uartfd, char* buff, int len,
 			if ((totalread == (len - 1)) && (inputlen > 0)) {
 				sleep(2);
 				for (int i = 0; i < inputlen; i++) {
-					write(uartfd, inputbuff + 1, 1);
+					write(uartfd, inputbuff + i, 1);
 					usleep(50000);
 				}
 				// write the last char of the command
@@ -216,6 +258,7 @@ static uint8_t writeandreadbackwithdifference(int uartfd, char* buff, int len,
 	}
 
 	c[totalread] = '\0';
+	memcpy(lastecho, c, totalread + 1);
 
 	if (readbackdifference > 0 && outputbuff != NULL) {
 		memcpy(outputbuff, &(c[len - 1]), readbackdifference);
@@ -411,115 +454,244 @@ static void speedup(int uartfd) {
 		read(uartfd, &c, 1);
 }
 
+/*
+ * One init b-record. A step with read set writes nothing and only shows
+ * what the register holds at that point.
+ */
+struct initstep {
+	const char* reg;
+	uint32_t addr;
+	int width;
+	uint32_t value;
+	bool read;
+	const char* what;
+};
+
+#define WRITE(r, w, v, what) { #r, r, w, v, false, what }
+#define READ(r, w, what) { #r, r, w, 0, true, what }
+
+/*
+ * ICEMSR is a word and its latched bits are in the low byte, so the
+ * clear is a word write. Motorola's records write the byte at 0xFFFFFD0E,
+ * the reserved high half, which clears nothing; and the IMR write unmasks
+ * that level 7 interrupt two steps later.
+ */
+
+/* The stock VZ-ADS, from Motorola's init b-records (above), less the LCD */
+static const struct initstep init_vzads[] = {
+	WRITE(SCR, 1, SCR_BETEN | SCR_SO, "bus error timeout, supervisor only, no double map"),
+	WRITE(WATCHDOG + 1, 1, 0x00, "watchdog off"),
+	WRITE(PFSEL, 1, 0x03, "port F select (CLKO on)"),
+	WRITE(PBSEL, 1, 0x00, "port B to its chip-select functions"),
+	WRITE(ICEMCR + 1, 1, ICEMCR_HMDIS, "hard map off"),
+	READ(ICEMSR, 2, "ICE status: anything latched?"),
+	WRITE(ICEMSR, 2, ICEMSR_EMIRQ | ICEMSR_BRKIRQ | ICEMSR_BBIRQ, "clear latched level 7 interrupts"),
+	WRITE(PESEL, 1, 0x00, "PE3 as *DWE"),
+	WRITE(IVR, 1, 0x40, "interrupt vectors from 0x40"),
+	READ(IPR, 4, "interrupts pending before unmasking"),
+	WRITE(IMR, 4, 0x007FFFFF, "unmask EMUIRQ/ICE (level 7), mask the rest"),
+	/* flash */
+	WRITE(CSGBA, 2, CHIPSELECTBASE(0x1000000), "chip-select group A at 16M"),
+	WRITE(CSA, 2, CSA_FLASH | CSA_BSW | CS_WS31(1) | CSA_SIZ_2MBYTE | CSA_EN, "flash, 16 bit, 2 wait states, 2M"),
+	/* SDRAM */
+	WRITE(PKSEL, 1, 0xF1, "port K select, SDRAM pins"),
+	WRITE(PMSEL, 1, 0x00, "port M select, SDRAM pins"),
+	WRITE(CSGBD, 2, CHIPSELECTBASE(0x0), "chip-select group D at 0"),
+	WRITE(CSD, 2, CSD_DRAM | CSD_BSW | CSD_SIZ_32K8MBYTE | CSD_EN, "DRAM, 16 bit, 8M"),
+	WRITE(CSCTRL1, 2, CSCTRL1_DSIZ3, "large DRAM sizes"),
+	WRITE(DRAMC, 2, 0x0000, "DRAM controller off"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_BNKADDH_0 | SDCTRL_BNKADDL_0 | SDCTRL_CL | SDCTRL_RACL, "SDRAM: single bank, CAS latency 2"),
+	WRITE(DRAMMC, 2, DRAMMC_ROW12_PA21 | DRAMMC_COL8_PA0, "address multiplexing"),
+	WRITE(DRAMC, 2, DRAMC_EN, "DRAM controller on"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_IP | 0x3F, "SDRAM: precharge all banks"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_RE | 0x3F, "SDRAM: refresh on"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_RE | SDCTRL_MR | 0x3F, "SDRAM: load mode register"),
+};
+
+/* Daniel's ADS: 8M of flash at 32M, 1M of NVRAM after it, 32M of SDRAM */
+static const struct initstep init_vzadsdgp[] = {
+	WRITE(SCR, 1, 0x00, "no bus error timeout, no double map"),
+	WRITE(WATCHDOG + 1, 1, 0x00, "watchdog off"),
+	WRITE(PFSEL, 1, 0x03, "port F select (CLKO on)"),
+	WRITE(PBSEL, 1, 0x00, "port B to its chip-select functions"),
+	WRITE(ICEMCR + 1, 1, ICEMCR_HMDIS, "hard map off"),
+	READ(ICEMSR, 2, "ICE status: anything latched?"),
+	WRITE(ICEMSR, 2, ICEMSR_EMIRQ | ICEMSR_BRKIRQ | ICEMSR_BBIRQ, "clear latched level 7 interrupts"),
+	WRITE(PESEL, 1, 0x00, "PE3 as *DWE"),
+	WRITE(IVR, 1, 0x40, "interrupt vectors from 0x40"),
+	READ(IPR, 4, "interrupts pending before unmasking"),
+	WRITE(IMR, 4, 0x007FFFFF, "unmask EMUIRQ/ICE (level 7), mask the rest"),
+	/* flash */
+	WRITE(CSGBA, 2, CHIPSELECTBASE(0x2000000), "chip-select group A at 32M"),
+	WRITE(CSA, 2, CSA_FLASH | CSA_BSW | CSA_WS31_12 | CSA_SIZ_8MBYTE | CSA_EN, "flash, 16 bit, 12 wait states, 8M"),
+	/* NVRAM */
+	WRITE(CSGBB, 2, CHIPSELECTBASE(0x2000000 + (0x800000 * 2)), "chip-select group B at 48M"),
+	WRITE(CSB, 2, CSB_BSW | CSB_WS31_12 | CSB_SIZ_1MBYTE | CSB_EN, "NVRAM, 16 bit, 12 wait states, 1M"),
+	/* SDRAM */
+	WRITE(PKSEL, 1, 0xF1, "port K select, SDRAM pins"),
+	WRITE(PMSEL, 1, 0x00, "port M select, SDRAM pins"),
+	WRITE(CSGBD, 2, CHIPSELECTBASE(0x0), "chip-select group D at 0"),
+	WRITE(CSD, 2, CSD_DRAM | CSD_BSW | CSD_SIZ_64K16MBYTE | CSD_EN | CSD_COMB, "DRAM, 16 bit, 2x16M combined"),
+	WRITE(CSCTRL1, 2, CSCTRL1_DSIZ3 | CSCTRL1_AWSO, "large DRAM sizes, one more flash wait state"),
+	WRITE(DRAMC, 2, 0x0000, "DRAM controller off"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_BNKADDH_0 | SDCTRL_BNKADDL_0, "SDRAM: single bank for now"),
+	WRITE(DRAMMC, 2, DRAMMC_ROW12_PA10 | DRAMMC_ROW0_PA11 | DRAMMC_ROW11_PA22
+			| DRAMMC_ROW10_PA21 | DRAMMC_ROW9_PA19 | DRAMMC_ROW8_PA20
+			| DRAMMC_COL9_PA0 | DRAMMC_COL10_PA0, "address multiplexing"),
+	WRITE(DRAMC, 2, DRAMC_EN, "DRAM controller on"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_IP | SDCTRL_BNKADDH_PA24 | SDCTRL_BNKADDL_PA23, "SDRAM: banks on PA24/PA23, precharge all"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_RE | SDCTRL_BNKADDH_PA24 | SDCTRL_BNKADDL_PA23, "SDRAM: refresh on"),
+	WRITE(SDCTRL, 2, SDCTRL_SDEN | SDCTRL_CPM | SDCTRL_RE | SDCTRL_MR | SDCTRL_BNKADDH_PA24 | SDCTRL_BNKADDL_PA23, "SDRAM: load mode register"),
+	WRITE(PJSEL, 1, 0xCF, "UART2 TX on port J"),
+};
+
+struct board {
+	const char* name;
+	const char* desc;
+	const struct initstep* steps;
+	int nsteps;
+	uint32_t ramsize; /* SDRAM at 0, for mt */
+};
+
+#define BOARD(n, d, s, r) { n, d, s, sizeof(s) / sizeof(s[0]), r }
+
+static const struct board boards[] = {
+	BOARD("vzads", "stock VZ-ADS: 2M flash at 16M, 8M SDRAM", init_vzads, 8 * 1024 * 1024),
+	BOARD("vzads-dgp", "VZ-ADS with 8M flash at 32M, 1M NVRAM at 48M, 32M SDRAM", init_vzadsdgp, 32 * 1024 * 1024),
+};
+
+static const struct board* target = &boards[1];
+
+/*
+ * Bits that do not read back as written, and why: commands the hardware
+ * clears once done, and latched bits a 1 clears
+ */
+static const struct {
+	uint32_t addr;
+	uint32_t mask;
+	const char* why;
+} selfclearing[] = {
+	{ SDCTRL, SDCTRL_IP, "IP clears once the precharge is done" },
+	{ SDCTRL, SDCTRL_MR, "MR clears once the mode register is loaded" },
+	{ ICEMSR, ICEMSR_EMIRQ | ICEMSR_BRKIRQ | ICEMSR_BBIRQ,
+			"latched bits, a 1 clears them" },
+};
+
+/* What a readback says about the write: "" when it matches */
+static const char* explainreadback(const struct initstep* s, uint32_t v,
+		char* buff, size_t len) {
+	uint32_t unexplained = v ^ s->value;
+	int pos = 0;
+
+	if (!unexplained)
+		return "";
+	buff[0] = '\0';
+	for (int i = 0; i < sizeof(selfclearing) / sizeof(selfclearing[0]); i++) {
+		/* written 1, reads 0 */
+		uint32_t gone = s->value & ~v & selfclearing[i].mask;
+		if (selfclearing[i].addr != s->addr || !gone)
+			continue;
+		unexplained &= ~gone;
+		pos += snprintf(buff + pos, len - pos, "%s%s", pos ? "; " : " (",
+				selfclearing[i].why);
+	}
+	if (unexplained)
+		snprintf(buff + pos, len - pos, "%sbits 0x%0*"PRIX32" differ!)",
+				pos ? "; " : " (", s->width * 2, unexplained);
+	else
+		snprintf(buff + pos, len - pos, ")");
+	return buff;
+}
+static bool initstep;
+static bool initreadback = true;
+
+static uint8_t readmemory(int uartfd, uint32_t address, int len, uint8_t* dest);
+
+static uint32_t readregister(uint32_t addr, int width) {
+	uint8_t b[4];
+	uint32_t v = 0;
+
+	readmemory(uartfd, addr, width, b);
+	for (int i = 0; i < width; i++)
+		v = (v << 8) | b[i];
+	return v;
+}
+
+/* Between steps with --step: false to skip this one */
+static bool askstep(void) {
+	char line[16];
+
+	for (;;) {
+		printf("        [enter] send, s skip, c run the rest, q quit: ");
+		fflush(stdout);
+		if (!fgets(line, sizeof(line), stdin))
+			bail();
+		switch (line[0]) {
+		case '\n':
+			return true;
+		case 's':
+			return false;
+		case 'c':
+			initstep = false;
+			return true;
+		case 'q':
+			bail();
+		}
+	}
+}
+
 static void runinit(int uartfd) {
-	char buff[64];
+	const int n = target->nsteps;
 
-	int len;
+	printf("init for %s (%s), %d steps\n", target->name, target->desc, n);
 
-	printf("init\n");
+	for (int i = 0; i < n; i++) {
+		const struct initstep* s = &target->steps[i];
+		int digits = s->width * 2;
+		char buff[64];
+		int len;
 
-	//len = createbrecord_byte(buff, SCR, SCR_BETEN | SCR_SO);
-	len = createbrecord_byte(buff, SCR, 0);
-	writeandreadback(uartfd, buff, len);
+		if (s->read) {
+			printf("[%2d/%d] %-12s %08"PRIX32"    reads 0x%0*"PRIX32"  %s\n",
+					i + 1, n, s->reg, s->addr, digits,
+					readregister(s->addr, s->width), s->what);
+			continue;
+		}
 
-	len = createbrecord_byte(buff, WATCHDOG + 1, 0);
-	writeandreadback(uartfd, buff, len);
+		printf("[%2d/%d] %-12s %08"PRIX32" <- 0x%0*"PRIX32"  %s\n", i + 1, n,
+				s->reg, s->addr, digits, s->value, s->what);
+		switch (s->width) {
+		case 1:
+			len = createbrecord_byte(buff, s->addr, s->value);
+			break;
+		case 2:
+			len = createbrecord_word(buff, s->addr, s->value);
+			break;
+		default:
+			len = createbrecord_double(buff, s->addr, s->value);
+			break;
+		}
+		printf("        b-record %.*s\n", len - 1, buff);
+		fflush(stdout);
 
-	len = createbrecord_byte(buff, PFSEL, 0x03);
-	writeandreadback(uartfd, buff, len);
+		if (initstep && !askstep()) {
+			printf("        skipped\n");
+			continue;
+		}
 
-	len = createbrecord_byte(buff, PBSEL, 0x00);
-	writeandreadback(uartfd, buff, len);
+		writeandreadback(uartfd, buff, len);
+		if (strncmp(lastecho, buff, len - 1) != 0) {
+			printf("        echo differs: ");
+			printescaped(lastecho, strlen(lastecho));
+		}
 
-	len = createbrecord_byte(buff, ICEMCR + 1, 0x08);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_byte(buff, ICEMSR, 0x07);
-	writeandreadback(uartfd, buff, len);
-	printf("%s\n", buff);
-
-	len = createbrecord_byte(buff, PESEL, 0);
-	writeandreadback(uartfd, buff, len);
-	printf("%s\n", buff);
-
-	len = createbrecord_byte(buff, IVR, 0x40);
-	writeandreadback(uartfd, buff, len);
-	printf("%s\n", buff);
-
-	len = createbrecord_double(buff, IMR, 0x007FFFFF);
-	writeandreadback(uartfd, buff, len);
-	printf("%s\n", buff);
-
-//FLASH
-
-	len = createbrecord_word(buff, CSGBA, CHIPSELECTBASE(0x2000000));
-	writeandreadback(uartfd, buff, len);
-	printf("%x %s\n", CHIPSELECTBASE(0x2000000), buff);
-
-	len = createbrecord_word(buff, CSA,
-	CSA_FLASH | CSA_BSW | CSA_WS31_12 | CSA_SIZ_8MBYTE | CSA_EN);
-	writeandreadback(uartfd, buff, len);
-
-	//NVRAM
-
-	len = createbrecord_word(buff, CSGBB,
-			CHIPSELECTBASE(0x2000000 + (0x800000 * 2)));
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, CSB,
-			CSB_BSW | CSB_WS31_12 | CSA_SIZ_1MBYTE | CSB_EN);
-	writeandreadback(uartfd, buff, len);
-
-	//SDRAM
-
-	len = createbrecord_byte(buff, PKSEL, 0xf1);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_byte(buff, PMSEL, 0x00);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, CSGBD, 0x0000);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, CSD,
-	CSD_DRAM | CSD_BSW | CSD_SIZ_64K16MBYTE | CSD_EN | CSD_COMB);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, CSCTRL1,
-	CSCTRL1_DSIZ3 | CSCTRL1_AWSO);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, DRAMC, 0x0000);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, SDCTRL, 0xC03C);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, DRAMMC,
-			DRAMMC_ROW12_PA10 | DRAMMC_ROW0_PA11 | DRAMMC_ROW11_PA22
-					| DRAMMC_ROW10_PA21 | DRAMMC_ROW9_PA19 | DRAMMC_ROW8_PA20
-					| DRAMMC_COL9_PA0 | DRAMMC_COL10_PA0);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, DRAMC, 0x8000);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, SDCTRL,
-			0xC800 | SDCTRL_BNKADDH_PA24 | SDCTRL_BNKADDL_PA23);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, SDCTRL,
-			0xD000 | SDCTRL_BNKADDH_PA24 | SDCTRL_BNKADDL_PA23);
-	writeandreadback(uartfd, buff, len);
-
-	len = createbrecord_word(buff, SDCTRL,
-			0xD400 | SDCTRL_BNKADDH_PA24 | SDCTRL_BNKADDL_PA23);
-	writeandreadback(uartfd, buff, len);
-
-	// enable the TX pin on uart 2
-	len = createbrecord_byte(buff, PJSEL, 0xCF);
-	writeandreadback(uartfd, buff, len);
-
+		if (initreadback) {
+			uint32_t v = readregister(s->addr, s->width);
+			char why[160];
+			printf("        reads 0x%0*"PRIX32"%s\n", digits, v,
+					explainreadback(s, v, why, sizeof(why)));
+		}
+	}
 }
 
 static void ledson(int uartfd) {
@@ -599,7 +771,7 @@ static bool checkblock(uint32_t addr, uint32_t* values, uint32_t* readback,
 static void cmd_memorytest(char* command) {
 
 	const uint32_t startaddr = 0x0;
-	const uint32_t end = startaddr + (32 * 1024 * 1024);
+	const uint32_t end = startaddr + target->ramsize;
 	printf("\n");
 	uint32_t values[BRECORDMAXPAYLOAD / sizeof(uint32_t)];
 	uint32_t readback[BRECORDMAXPAYLOAD / sizeof(uint32_t)];
@@ -843,10 +1015,16 @@ static bool parsecmd(char* command) {
 }
 
 static void usage(const char *prog) {
-	printf("usage: %s [-h] [-c [BOARD]|--crumpet[=BOARD]] [--power=PIN[:LEVEL]|none]\n"
+	printf("usage: %s [-h] [--board=NAME|list] [--step] [--no-readback]\n"
+			"          [--port=TTY] [-c [BOARD]|--crumpet[=BOARD]] [--power=PIN[:LEVEL]|none]\n"
 			"          [--reset=PIN|none] [--emubrk=PIN|none]\n"
 			"\n"
-			"Without -c the board is on /dev/ttyUSB0 and is reset by hand.\n"
+			"--board picks the init sequence (vzads-dgp if not given), --board=list\n"
+			"lists them. Each init step is shown with its b-record, and the\n"
+			"register is read back after it unless --no-readback. --step stops\n"
+			"before each write to send it, skip it, or quit.\n"
+			"\n"
+			"Without -c the board is on --port (/dev/ttyUSB0) and is reset by hand.\n"
 			"-c drives it through a crumpet (BOARD: its id or name, when\n"
 			"there are several): its serial port 0 (PA2/PA3) is the UART,\n"
 			"and it power cycles the board with EMUBRK low to get into\n"
@@ -868,9 +1046,14 @@ int main(int argc, char** argv) {
 		{ "power", required_argument, NULL, 'P' },
 		{ "reset", required_argument, NULL, 'R' },
 		{ "emubrk", required_argument, NULL, 'E' },
+		{ "board", required_argument, NULL, 'B' },
+		{ "port", required_argument, NULL, 'p' },
+		{ "step", no_argument, NULL, 'S' },
+		{ "no-readback", no_argument, NULL, 'N' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 } };
 	const char *board = NULL, *power = NULL, *reset = NULL, *emubrk = NULL;
+	const char *port = "/dev/ttyUSB0";
 	bool manualreset = true;
 	char buff[64];
 
@@ -893,6 +1076,30 @@ int main(int argc, char** argv) {
 			break;
 		case 'E':
 			emubrk = optarg;
+			break;
+		case 'B': {
+			const struct board* found = NULL;
+			for (int i = 0; i < sizeof(boards) / sizeof(boards[0]); i++)
+				if (!strcmp(optarg, boards[i].name))
+					found = &boards[i];
+			if (!found) {
+				if (strcmp(optarg, "list"))
+					printf("no board called %s, there are:\n", optarg);
+				for (int i = 0; i < sizeof(boards) / sizeof(boards[0]); i++)
+					printf("  %-10s %s\n", boards[i].name, boards[i].desc);
+				return strcmp(optarg, "list") ? 1 : 0;
+			}
+			target = found;
+			break;
+		}
+		case 'p':
+			port = optarg;
+			break;
+		case 'S':
+			initstep = true;
+			break;
+		case 'N':
+			initreadback = false;
 			break;
 		case 'h':
 			usage(argv[0]);
@@ -924,9 +1131,9 @@ int main(int argc, char** argv) {
 		return 1;
 #endif
 	} else {
-		uartfd = open("/dev/ttyUSB0", O_RDWR | O_NOCTTY);
+		uartfd = open(port, O_RDWR | O_NOCTTY);
 		if (uartfd < 0) {
-			printf("failed to open uart\n");
+			printf("failed to open %s\n", port);
 			return 1;
 		}
 	}
@@ -966,7 +1173,7 @@ int main(int argc, char** argv) {
 	printf("starting bootloader init\n");
 
 	write(uartfd, ".", 1);
-	char buffer[2];
+	char buffer[2] = { 0 };
 	while (buffer[0] != '@') {
 		memset(buffer, '\0', sizeof(buffer));
 		read(uartfd, buffer, 1);
