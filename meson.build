@@ -18,7 +18,7 @@ m68k_objcopy = find_program(m68k_prefix + 'objcopy', required : get_option('blob
 
 blobs = {}
 if m68k_gcc.found() and m68k_objcopy.found()
-  foreach name : ['readbytes', 'sendbyte', 'sendbytes', 'testinstructionbuffer']
+  foreach name : ['readbytes', 'sendbyte', 'sendbytes', 'testinstructionbuffer', 'memtest']
     obj = custom_target(name + '.o',
       input : name + '.S',
       output : name + '.o',
@@ -37,8 +37,15 @@ if m68k_gcc.found() and m68k_objcopy.found()
     output : 'readbytes.c',
     command : [python, bin2c, '@INPUT@', '@OUTPUT@', 'instrbuffer_readbytes',
                '--include', 'readbytes.h', '--size', '32'])
+
+  memtest_c = custom_target('memtest.c',
+    input : blobs['memtest'],
+    output : 'memtest.c',
+    command : [python, bin2c, '@INPUT@', '@OUTPUT@', 'memtest',
+               '--include', 'memtest.h', '--size-var'])
 else
   readbytes_c = files('readbytes_prebuilt.c')
+  memtest_c = files('memtest_prebuilt.c')
 endif
 
 # A crumpet can stand in for the USB serial adapter and the reset button
@@ -61,7 +68,7 @@ crumpet_dep = dependency('libcrumpet', required : get_option('crumpet'),
   # linked in, so the binary runs without the subproject's build dir
   default_options : ['default_library=static'])
 
-sources = ['bootloader.c', readbytes_c]
+sources = ['bootloader.c', readbytes_c, memtest_c]
 c_args = []
 if crumpet_dep.found()
   sources += 'target_crumpet.c'
@@ -74,3 +81,15 @@ executable('bootloader',
   include_directories : [headers, include_directories('.')],
   dependencies : [musashi_dep, crumpet_dep],
   install : true)
+
+# memtest.S run on Musashi's 68000, against good memory and broken
+musashi_cpu_dep = dependency('musashi-cpu', required : get_option('memtest_sim'),
+  fallback : ['musashi-cpu', 'musashi_cpu_dep'])
+if musashi_cpu_dep.found()
+  test('memtest', executable('memtest_sim',
+      'tests/memtest_sim.c', memtest_c,
+      include_directories : include_directories('.'),
+      dependencies : musashi_cpu_dep,
+      build_by_default : false),
+    timeout : 300)
+endif

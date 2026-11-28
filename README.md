@@ -31,9 +31,41 @@ byte at 0xFFFFFD0E, which is the register's reserved high half, so a
 latched EMUIRQ/ICE interrupt is still there when IMR unmasks it, and it is
 taken as a level 7 interrupt with nothing behind the vector table.
 
+## Memory test
+
+`mt` tests the board's SDRAM on the board itself (`mt 0xSTART LEN` for
+another range). `memtest.S` is loaded into the SDRAM and run there, and
+reports over the UART:
+
+1. data bus: walking ones and zeros
+2. byte lanes: byte and word writes and reads in every position of a long
+3. address bus: a distinct value at each power of two offset
+4. every long holds its own address
+5. every long holds its address inverted
+
+so every bit of every cell has held 0 and 1 and every cell has held a
+value no other has. It cannot test the memory it runs from, so the top
+4K is checked from here through b-records first, the test runs from
+there over everything below, then from the bottom over the top 4K. It
+stops at the first failure and says which data line, byte lane or
+address line it points at. All 32M takes about a minute and a half at
+16.58 MHz, more with the SDRAM's wait states. `ms` is the older test
+driven from here, b-record by b-record; it takes hours.
+
+The bootloader keeps its state in D0-D6, A0 and A1 (the manual lists
+only D0-D6 and A0). Code that returns to it with `jmp 0xffffff5a` must
+leave those as they were; the memory test saves and restores every
+register.
+
+`meson test` runs `memtest.S` on Musashi's 68000 against a pretend SDRAM
+(`tests/memtest_sim.c`): good memory, and each kind of fault the test is
+meant to find, checking it reports the right test and address and gives
+the bootloader its registers back.
+
 `tools/fakeboard.py` is a pretend board in bootstrap mode on a pty
 (`bootloader --port=` what it prints), for trying the tool without one;
-`--emirq` starts it with that interrupt latched.
+`--emirq` starts it with that interrupt latched, and `--memfail` makes
+the memory test report a failure.
 
 ## With a crumpet
 

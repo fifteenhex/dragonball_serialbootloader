@@ -4,16 +4,21 @@ A pretend MC68VZ328 in bootstrap mode on a pty, for trying the host tool
 without a board: bootloader --port=<the pty this prints>.
 
 It answers '.' with '@', echoes every character but the newline, and on
-the newline acts on the b-record and sends a newline. Data records go into
-a flat memory; an execution record at the instruction buffer runs the
-tool's memory read snippet (writeuart[] in bootloader.c) and sends the
-bytes it would. SDCTRL's IP and MR command bits clear themselves, as
-they do once the SDRAM has done them. Nothing else is emulated.
+the newline acts on the b-record and sends a newline. Any other character
+below 0x30 starts a new b-record, dropping what was there. Data records
+go into a flat memory. An execution record at the instruction buffer
+runs the tool's memory read snippet (writeuart[] in bootloader.c) and
+sends the bytes it would, or follows a jmp there. SDCTRL's IP and MR
+command bits clear themselves.
 
---emirq starts with EMIRQ latched in ICEMSR. Unmasking MEMIQ in IMR while
-it is still latched then takes the level 7 interrupt, which with no RAM
-behind the vector table is a dead board: it stops answering. That is a
-model of what the hang on a real board might be, not a measurement.
+Code it is told to run is recognised, not run: memtest.S answers as it
+would with good memory (tests/memtest_sim.c runs the real thing).
+Nothing else is emulated.
+
+--emirq starts with EMIRQ latched in ICEMSR; unmasking MEMIQ in IMR while
+it is latched makes the board stop answering. --memfail makes memtest.S
+report a failure, if its address is in the range it was given, and
+--memdead makes the board stop answering after memtest.S.
 """
 import argparse
 import os
@@ -31,6 +36,10 @@ p = argparse.ArgumentParser()
 p.add_argument("--emirq", action="store_true", help="EMIRQ latched at reset")
 p.add_argument("--stuck", action="append", default=[], metavar="ADDR=BYTE",
                help="that byte always reads as BYTE, whatever is written")
+p.add_argument("--memfail", metavar="TEST:ADDR:WROTE:READ",
+               help="memtest.S reports this failure")
+p.add_argument("--memdead", action="store_true",
+               help="the bootloader never comes back after memtest.S")
 a = p.parse_args()
 
 master, slave = pty.openpty()
@@ -75,13 +84,40 @@ def record(text):
             dead = True
         return b""
     if addr != IBUFF:
-        return b""
+        return memtest(addr)
     code = bytes(read(IBUFF + i) for i in range(32))
+    if code[0:2] == b"\x4e\xf9":
+        return memtest(int.from_bytes(code[2:6], "big"))
     if code[0:2] == b"\x3e\x3c" and code[4:6] == b"\x4d\xf9":
         n = int.from_bytes(code[2:4], "big")
         src = int.from_bytes(code[6:10], "big")
         return bytes(read(src + i) for i in range(n))
     return b""
+
+
+def memtest(load):
+    global dead
+    head = bytes(read(load + i) for i in range(2))
+    if head != b"\x60\x00":
+        return b""
+    if a.memdead:
+        dead = True
+    start = int.from_bytes(bytes(read(load + 4 + i) for i in range(4)), "big")
+    end = int.from_bytes(bytes(read(load + 8 + i) for i in range(4)), "big")
+    fail = [int(x, 0) for x in a.memfail.split(":")] if a.memfail else None
+    if fail and not start <= fail[1] < end:
+        fail = None
+    chunks = (end - start + 0x3FFFF) // 0x40000
+    out = b"S" + (0xFFFCFFF0).to_bytes(4, "big")
+    for test in range(1, 6):
+        out += b"T" + bytes([test])
+        if fail and fail[0] == test:
+            out += b"F" + bytes([test]) + b"".join(
+                v.to_bytes(4, "big") for v in fail[1:])
+            return out + b"E"
+        if test >= 4:
+            out += b"." * (2 * chunks)
+    return out + b"PE"
 
 
 line = b""
@@ -104,7 +140,11 @@ while True:
             line = b""
             out = record(text) if len(text) >= 10 else b""
             if not dead:
-                os.write(master, out + b"\n")
+                out += b"\n"
+            os.write(master, out)
+        elif ch < 0x30:
+            line = b""
+            os.write(master, c)
         else:
             line += c
             os.write(master, c)

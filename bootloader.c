@@ -18,6 +18,7 @@
 #include <getopt.h>
 
 #include "readbytes.h"
+#include "memtest.h"
 #include "bootloader.h"
 #include "systemcontrol.h"
 #include "gpio.h"
@@ -716,6 +717,8 @@ static void ledsoff(int uartfd) {
 static void printhelp() {
 	printf("md\t- memory dump:\t<start address> <len> [file]\n"
 			"mm\t- memory modify:\t<start address> <value> <size> <count>\n"
+			"mt\t- memory test, run on the board:\t[<start address> <len>], the SDRAM if not given\n"
+			"ms\t- memory test, slow, driven from here, all of the SDRAM\n"
 			"ub\t- upload binary:\t<start address> <file>\n"
 			"ue\t- upload elf\n"
 			"fw\t- flash write:\t<src start> <dst start> <len>\n"
@@ -774,7 +777,7 @@ static bool checkblock(uint32_t addr, uint32_t* values, uint32_t* readback,
 	return true;
 }
 
-static void cmd_memorytest(char* command) {
+static void cmd_memorytest_host(char* command) {
 
 	const uint32_t startaddr = 0x0;
 	const uint32_t end = startaddr + target->ramsize;
@@ -814,6 +817,283 @@ static void cmd_memorytest(char* command) {
 	}
 //}
 	printf("\n");
+}
+
+/*
+ * The memory test that runs on the board (memtest.S). It cannot test the
+ * memory it runs from, so it runs twice: from the top MEMTEST_STAGE bytes
+ * over everything below, then from the bottom over the top. Those top
+ * bytes are checked from here first, through the bootloader.
+ */
+#define MEMTEST_STAGE 0x1000
+#define MEMTEST_CHUNK 0x40000
+
+static const char* memtest_names[] = {
+	"", "data bus", "byte lanes", "address bus",
+	"each long its own address", "each long its address inverted" };
+
+/* The next byte from the board, -1 after ms of silence */
+static int readbyte(int ms) {
+	struct pollfd pfd = { .fd = uartfd, .events = POLLIN };
+	uint8_t b;
+
+	while (poll(&pfd, 1, ms) > 0)
+		if (read(uartfd, &b, 1) == 1)
+			return b;
+	return -1;
+}
+
+/*
+ * Start the code at addr and swallow the echo of the execution b-record.
+ * With viaibuff the instruction buffer jumps there instead of the
+ * b-record naming it (see memtest_trampoline())
+ */
+static void startat(uint32_t addr, bool viaibuff) {
+	char rec[64];
+	int len;
+
+	if (viaibuff) {
+		uint8_t stub[6];
+		loadinstructionbuffer(uartfd, stub, memtest_trampoline(stub, addr));
+		addr = INSTRUCTIONBUFFER;
+	}
+	len = createbrecord_execute(rec, addr);
+	if (write(uartfd, rec, len) != len) {
+		printf("  could not send the execution b-record\n");
+		bail();
+	}
+	/* the b-record comes back without its newline */
+	for (int i = 0; i < len - 1; i++) {
+		if (readbyte(ECHOTIMEOUT_MS) < 0) {
+			printf("  no echo of the execution b-record\n");
+			bail();
+		}
+	}
+}
+
+/*
+ * Is the bootloader listening? It echoes everything, and a space only
+ * starts a new b-record
+ */
+static bool bootloaderback(void) {
+	int c;
+
+	while (readbyte(300) >= 0)
+		;
+	if (write(uartfd, " ", 1) != 1)
+		return false;
+	while ((c = readbyte(2000)) >= 0 && c != ' ')
+		;
+	while (readbyte(300) >= 0)
+		;
+	return c == ' ';
+}
+
+/* Patterns in and out of [addr, addr + len) through b-records, both ways up */
+static bool memtest_hostcheck(uint32_t addr, uint32_t len) {
+	char rec[DATABRECORDLEN(BRECORDMAXPAYLOAD) + 1];
+	uint8_t want[MEMTEST_STAGE], got[MEMTEST_STAGE];
+
+	assert(len <= sizeof(want));
+	for (int pass = 0; pass < 2; pass++) {
+		for (uint32_t i = 0; i < len; i++)
+			want[i] = (i ^ (i >> 8) ^ (pass ? 0xff : 0x00)) & 0xff;
+		for (uint32_t off = 0; off < len; off += 252) {
+			int n = len - off < 252 ? len - off : 252;
+			int rlen = createbrecord(rec, addr + off, n, want + off);
+			writeandreadback(uartfd, rec, rlen);
+		}
+		memset(got, 0, len);
+		readmemory(uartfd, addr, len, got);
+		for (uint32_t i = 0; i < len; i++) {
+			if (got[i] != want[i]) {
+				printf("  0x%08"PRIx32" reads 0x%02x where 0x%02x was written\n",
+						addr + i, got[i], want[i]);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static void memtest_explain(int test, uint32_t addr, uint32_t wrote,
+		uint32_t got, uint32_t start) {
+	uint32_t diff = wrote ^ got;
+
+	printf("  FAILED test %d (%s) at 0x%08"PRIx32": wrote 0x%08"PRIx32", read 0x%08"PRIx32"\n",
+			test, test >= 1 && test <= 5 ? memtest_names[test] : "?", addr, wrote, got);
+
+	switch (test) {
+	case 1: {
+		/* a 16-bit bus: a long is two transfers on the same lines */
+		uint32_t lines = (diff | (diff >> 16)) & 0xffff;
+		printf("  data lines that differ:");
+		for (int b = 15; b >= 0; b--)
+			if (lines & (1 << b))
+				printf(" D%d", b);
+		printf("\n");
+		break;
+	}
+	case 2:
+		printf("  bytes that differ:");
+		for (int i = 0; i < 4; i++)
+			if ((diff >> (24 - 8 * i)) & 0xff)
+				printf(" +%d (%s byte, D%s)", i, i % 2 ? "lower" : "upper",
+						i % 2 ? "7-0" : "15-8");
+		printf("\n");
+		break;
+	case 3: {
+		/* each offset holds its own inverse, so what landed here says from where */
+		uint32_t from = ~got;
+		if (from && !(from & (from - 1)) && from != addr - start) {
+			int line = 0;
+			while (!(from & (1u << line)))
+				line++;
+			printf("  the value written at offset 0x%"PRIx32" landed here: address line A%d"
+					" (counting from 0x%08"PRIx32") is stuck or shorted\n",
+					from, line, start);
+		}
+		break;
+	}
+	default:
+		printf("  bits that differ: 0x%08"PRIx32"\n", diff);
+		break;
+	}
+}
+
+/* memtest.S loaded at load over [start, end); true if it passed */
+static bool memtest_run(uint32_t load, uint32_t start, uint32_t end) {
+	uint8_t prog[MEMTEST_STAGE], back[MEMTEST_STAGE];
+	char rec[DATABRECORDLEN(BRECORDMAXPAYLOAD) + 1];
+	uint32_t size = _binary_memtest_size;
+	uint32_t chunks = (end - start + MEMTEST_CHUNK - 1) / MEMTEST_CHUNK;
+	int len, c, test = 0, dots = 0;
+	bool passed = false, failed = false;
+
+	assert(size <= sizeof(prog));
+	memcpy(prog, _binary_memtest_start, size);
+	memtest_patch(prog, load, start, end);
+
+	printf("loading the test (%"PRIu32" bytes) at 0x%08"PRIx32", testing 0x%08"PRIx32"-0x%08"PRIx32"\n",
+			size, load, start, end - 1);
+	for (uint32_t off = 0; off < size; off += 252) {
+		int n = size - off < 252 ? size - off : 252;
+		len = createbrecord(rec, load + off, n, prog + off);
+		writeandreadback(uartfd, rec, len);
+	}
+	readmemory(uartfd, load, size, back);
+	if (memcmp(prog, back, size)) {
+		printf("  the test did not load: it reads back differently\n");
+		return false;
+	}
+
+	startat(load, true);
+
+	while (!passed && !failed) {
+		c = readbyte(ECHOTIMEOUT_MS);
+		switch (c) {
+		case -1:
+			printf("\n  the test went quiet (in test %d) and did not come back\n", test);
+			bail();
+			break;
+		case 'S': {
+			uint32_t sp = 0;
+			for (int i = 0; i < 4; i++) {
+				int b = readbyte(ECHOTIMEOUT_MS);
+				if (b < 0) {
+					printf("  the test went quiet as it started\n");
+					bail();
+				}
+				sp = (sp << 8) | b;
+			}
+			printf("  running; the bootloader's stack pointer is 0x%08"PRIx32"\n", sp);
+			break;
+		}
+		case 'T':
+			if (test)
+				printf("\33[2K\r  test %d (%s): ok\n", test, memtest_names[test]);
+			test = readbyte(ECHOTIMEOUT_MS);
+			dots = 0;
+			printf("  test %d (%s)", test, test >= 1 && test <= 5 ? memtest_names[test] : "?");
+			fflush(stdout);
+			break;
+		case '.': {
+			uint32_t done = ++dots <= chunks ? dots : dots - chunks;
+			done = done * MEMTEST_CHUNK > end - start ? end - start : done * MEMTEST_CHUNK;
+			printf("\33[2K\r  test %d (%s): %s %.2fM of %.2fM", test, memtest_names[test],
+					dots <= chunks ? "writing" : "checking",
+					done / 1048576.0, (end - start) / 1048576.0);
+			fflush(stdout);
+			break;
+		}
+		case 'P':
+			printf("\33[2K\r  test %d (%s): ok\n", test, memtest_names[test]);
+			passed = true;
+			break;
+		case 'F': {
+			uint8_t f[13];
+			for (int i = 0; i < 13; i++) {
+				int b = readbyte(ECHOTIMEOUT_MS);
+				if (b < 0) {
+					printf("\n  the failure report was cut short\n");
+					bail();
+				}
+				f[i] = b;
+			}
+			printf("\n");
+			memtest_explain(f[0],
+					(uint32_t) f[1] << 24 | f[2] << 16 | f[3] << 8 | f[4],
+					(uint32_t) f[5] << 24 | f[6] << 16 | f[7] << 8 | f[8],
+					(uint32_t) f[9] << 24 | f[10] << 16 | f[11] << 8 | f[12],
+					start);
+			failed = true;
+			break;
+		}
+		default:
+			printf("\n  unexpected 0x%02x from the test\n", c);
+			break;
+		}
+	}
+
+	/* 'E', then whatever the bootloader says on getting control back */
+	bool ended = false;
+	while (!ended && (c = readbyte(2000)) >= 0)
+		if (c == 'E')
+			ended = true;
+	if (!ended)
+		printf("  the test did not send its end marker: it did not finish\n");
+	if (!bootloaderback()) {
+		printf("  the bootloader did not come back after the test%s\n",
+				ended ? ", though the test finished" : "");
+		bail();
+	}
+	return passed;
+}
+
+static void cmd_memorytest(char* command) {
+	uint32_t start = 0, len = target->ramsize;
+	int args = sscanf(command + 2, " 0x%"SCNx32" %"SCNi32, &start, &len);
+
+	if (args == 1 || (start | len) & 3 || len < 2 * MEMTEST_STAGE) {
+		printf("want a long aligned start and length, the length %d at least\n",
+				2 * MEMTEST_STAGE);
+		return;
+	}
+
+	uint32_t end = start + len, top = end - MEMTEST_STAGE;
+
+	printf("testing 0x%08"PRIx32"-0x%08"PRIx32" (%.2fM) on the board\n", start,
+			end - 1, len / 1048576.0);
+	printf("checking 0x%08"PRIx32"-0x%08"PRIx32" from here to run the test from\n",
+			top, end - 1);
+	if (!memtest_hostcheck(top, MEMTEST_STAGE)) {
+		printf("memory test FAILED: the test cannot run from there\n");
+		return;
+	}
+	if (memtest_run(top, start, top) && memtest_run(start, top, end))
+		printf("memory test passed: 0x%08"PRIx32"-0x%08"PRIx32"\n", start, end - 1);
+	else
+		printf("memory test FAILED\n");
 }
 
 static void cmd_memorydump(char* command) {
@@ -992,6 +1272,9 @@ static bool parsecmd(char* command) {
 			break;
 		case 't':
 			cmd_memorytest(command);
+			break;
+		case 's':
+			cmd_memorytest_host(command);
 		}
 		break;
 	case 'u':
