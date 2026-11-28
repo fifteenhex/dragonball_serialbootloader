@@ -1,4 +1,4 @@
 /build*/
 subprojects/*/
-subprojects/libcrumpet
+!subprojects/crumpet/
 !subprojects/packagefiles/

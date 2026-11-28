@@ -1,0 +1,9 @@
+# libcrumpet comes from the crumpet submodule at subprojects/crumpet, which
+# meson.build checks out when it is empty; subprojects/libcrumpet links to
+# the library inside it. This file fetches nothing: it is here so meson
+# knows about subprojects/libcrumpet even before the submodule is there.
+[wrap-file]
+directory = libcrumpet
+
+[provide]
+libcrumpet = libcrumpet_dep

@@ -42,8 +42,20 @@ else
 endif
 
 # A crumpet can stand in for the USB serial adapter and the reset button
-# (-c). libcrumpet comes installed (pkg-config) or as a subproject: put or
-# link crumpet's libcrumpet directory at subprojects/libcrumpet.
+# (-c). libcrumpet comes installed (pkg-config), or from the crumpet repo,
+# a git submodule at subprojects/crumpet next to this repo wherever it is
+# cloned from; subprojects/libcrumpet links to the library inside it. A
+# wrap cannot do either: its url is not taken relative to this repo, and
+# its directory cannot be a subdirectory. Like meson does for submodule
+# subprojects, an empty one is checked out here first.
+fs = import('fs')
+if not get_option('crumpet').disabled() and not fs.exists('subprojects/libcrumpet/meson.build')
+  git = find_program('git', required : false)
+  if git.found()
+    run_command(git, '-C', meson.current_source_dir(), 'submodule', 'update',
+                '--init', 'subprojects/crumpet', check : false)
+  endif
+endif
 crumpet_dep = dependency('libcrumpet', required : get_option('crumpet'),
   fallback : ['libcrumpet', 'libcrumpet_dep'])
 

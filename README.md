@@ -39,11 +39,18 @@ EMUBRK is let go only once RESET reads high, however long the board's
 own reset circuit holds it. Ctrl-C gives the crumpet's serial port back
 before the tool goes.
 
-It needs libcrumpet, from crumpet's `libcrumpet/` directory: installed
-(found with pkg-config), or as a subproject,
-`ln -s /path/to/crumpet/libcrumpet subprojects/libcrumpet`. Without it
-the tool builds as before, minus `-c`; `-Dcrumpet=enabled` makes it
-mandatory.
+It needs libcrumpet. It comes from the crumpet repo, a git submodule at
+`subprojects/crumpet` whose url is relative (`../crumpet.git`), so it is
+the crumpet next to wherever this repo was cloned from; meson checks it
+out if it is still empty, or `git submodule update --init` does. An
+installed libcrumpet (found with pkg-config) is used first. Without
+either the tool builds as before, minus `-c`; `-Dcrumpet=enabled` makes
+it mandatory.
+
+Git refuses submodules from a local path by default. When this repo was
+cloned from one, check the submodule out once with
+
+    git -c protocol.file.allow=always submodule update --init
 
 ## Building
 
