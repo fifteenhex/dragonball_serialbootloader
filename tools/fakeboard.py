@@ -11,15 +11,15 @@ runs the tool's memory read snippet (writeuart[] in bootloader.c) and
 sends the bytes it would, or follows a jmp there. SDCTRL's IP and MR
 command bits clear themselves.
 
-Code it is told to run is recognised, not run: memtest.S answers as it
+Code it is told to run is recognised, not run: memtest answers as it
 would with good memory (tests/memtest_sim.c runs the real thing), and
 rt's program says 'D' after as long as its loop takes at 16.58 MHz.
 Nothing else is emulated.
 
 --emirq starts with EMIRQ latched in ICEMSR; unmasking MEMIQ in IMR while
-it is latched makes the board stop answering. --memfail makes memtest.S
+it is latched makes the board stop answering. --memfail makes memtest
 report a failure, if its address is in the range it was given, and
---memdead makes the board stop answering after memtest.S.
+--memdead makes the board stop answering after memtest.
 """
 import argparse
 import os
@@ -97,6 +97,14 @@ def record(text):
     return b""
 
 
+PROG_PARAMS = 20     # boardprog.h
+
+
+def param(load, i):
+    a = load + PROG_PARAMS + 4 * i
+    return int.from_bytes(bytes(read(a + j) for j in range(4)), "big")
+
+
 def memtest(load):
     global dead
     head = bytes(read(load + i) for i in range(2))
@@ -109,8 +117,7 @@ def memtest(load):
         return b""
     if a.memdead:
         dead = True
-    start = int.from_bytes(bytes(read(load + 4 + i) for i in range(4)), "big")
-    end = int.from_bytes(bytes(read(load + 8 + i) for i in range(4)), "big")
+    start, end = param(load, 0), param(load, 1)
     fail = [int(x, 0) for x in a.memfail.split(":")] if a.memfail else None
     if fail and not start <= fail[1] < end:
         fail = None

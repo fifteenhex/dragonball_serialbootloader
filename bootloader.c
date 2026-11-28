@@ -19,7 +19,7 @@
 #include <time.h>
 
 #include "readbytes.h"
-#include "memtest.h"
+#include "boardprog.h"
 #include "bootloader.h"
 #include "systemcontrol.h"
 #include "gpio.h"
@@ -963,31 +963,51 @@ static void memtest_explain(int test, uint32_t addr, uint32_t wrote,
 	}
 }
 
-/* memtest.S loaded at load over [start, end); true if it passed */
-static bool memtest_run(uint32_t load, uint32_t start, uint32_t end) {
-	uint8_t prog[MEMTEST_STAGE], back[MEMTEST_STAGE];
+/* Bytes a program (progs/) needs from its load address, stack included */
+static uint32_t prog_memsize(const uint8_t* blob) {
+	return prog_get32(blob + PROG_MEMSIZE);
+}
+
+/*
+ * A program (progs/) patched to run at load with these parameters,
+ * loaded there and checked; then run it with startat(load, true)
+ */
+static bool prog_load(const uint8_t* blob, uint32_t size, uint32_t load,
+		const uint32_t* params, int nparams) {
+	static uint8_t prog[8192], back[8192];
 	char rec[DATABRECORDLEN(BRECORDMAXPAYLOAD) + 1];
-	uint32_t size = _binary_memtest_size;
-	uint32_t chunks = (end - start + MEMTEST_CHUNK - 1) / MEMTEST_CHUNK;
-	int len, c, test = 0, dots = 0;
-	bool passed = false, failed = false;
 
-	assert(size <= sizeof(prog));
-	memcpy(prog, _binary_memtest_start, size);
-	memtest_patch(prog, load, start, end);
+	assert(size <= sizeof(prog) && nparams <= PROG_NPARAMS);
+	memcpy(prog, blob, size);
+	prog_patch(prog, load);
+	for (int i = 0; i < nparams; i++)
+		prog_param(prog, i, params[i]);
 
-	printf("loading the test (%"PRIu32" bytes) at 0x%08"PRIx32", testing 0x%08"PRIx32"-0x%08"PRIx32"\n",
-			size, load, start, end - 1);
 	for (uint32_t off = 0; off < size; off += 252) {
 		int n = size - off < 252 ? size - off : 252;
-		len = createbrecord(rec, load + off, n, prog + off);
+		int len = createbrecord(rec, load + off, n, prog + off);
 		writeandreadback(uartfd, rec, len);
 	}
 	readmemory(uartfd, load, size, back);
 	if (memcmp(prog, back, size)) {
-		printf("  the test did not load: it reads back differently\n");
+		printf("  the program did not load at 0x%08"PRIx32": it reads back differently\n", load);
 		return false;
 	}
+	return true;
+}
+
+/* memtest loaded at load over [start, end); true if it passed */
+static bool memtest_run(uint32_t load, uint32_t start, uint32_t end) {
+	uint32_t size = _binary_memtest_size;
+	uint32_t chunks = (end - start + MEMTEST_CHUNK - 1) / MEMTEST_CHUNK;
+	uint32_t params[] = { [MEMTEST_START] = start, [MEMTEST_END] = end };
+	int c, test = 0, dots = 0;
+	bool passed = false, failed = false;
+
+	printf("loading the test (%"PRIu32" bytes) at 0x%08"PRIx32", testing 0x%08"PRIx32"-0x%08"PRIx32"\n",
+			size, load, start, end - 1);
+	if (!prog_load(_binary_memtest_start, size, load, params, 2))
+		return false;
 
 	startat(load, true);
 
@@ -1148,6 +1168,7 @@ static void cmd_memorytest(char* command) {
 	uint32_t start = 0, len = target->ramsize;
 	int args = sscanf(command + 2, " 0x%"SCNx32" %"SCNi32, &start, &len);
 
+	assert(prog_memsize(_binary_memtest_start) <= MEMTEST_STAGE);
 	if (args == 1 || (start | len) & 3 || len < 2 * MEMTEST_STAGE) {
 		printf("want a long aligned start and length, the length %d at least\n",
 				2 * MEMTEST_STAGE);

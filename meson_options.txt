@@ -3,6 +3,8 @@ option('blobs', type : 'feature', value : 'auto',
 option('m68k_cross_prefix', type : 'string', value : 'm68k-linux-gnu-',
   description : 'Prefix of the m68k cross toolchain used for the snippets')
 option('memtest_sim', type : 'feature', value : 'auto',
-  description : 'meson test runs memtest.S on Musashi\'s 68000 (fetches Musashi again, for its CPU core)')
+  description : 'meson test runs the board programs on Musashi\'s 68000 (fetches Musashi again, for its CPU core)')
+option('m68k_prog_cross_prefix', type : 'string', value : '',
+  description : 'Prefix of an m68k gcc that keeps accesses aligned on the 68000, for the C programs run on the board; the checked in copies if empty')
 option('crumpet', type : 'feature', value : 'auto',
   description : 'Drive the board through a crumpet (-c), needs libcrumpet')
