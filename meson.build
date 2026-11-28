@@ -57,7 +57,9 @@ if not get_option('crumpet').disabled() and not fs.exists('subprojects/libcrumpe
   endif
 endif
 crumpet_dep = dependency('libcrumpet', required : get_option('crumpet'),
-  fallback : ['libcrumpet', 'libcrumpet_dep'])
+  fallback : ['libcrumpet', 'libcrumpet_dep'],
+  # linked in, so the binary runs without the subproject's build dir
+  default_options : ['default_library=static'])
 
 sources = ['bootloader.c', readbytes_c]
 c_args = []
