@@ -12,7 +12,8 @@ sends the bytes it would, or follows a jmp there. SDCTRL's IP and MR
 command bits clear themselves.
 
 Code it is told to run is recognised, not run: memtest.S answers as it
-would with good memory (tests/memtest_sim.c runs the real thing).
+would with good memory (tests/memtest_sim.c runs the real thing), and
+rt's program says 'D' after as long as its loop takes at 16.58 MHz.
 Nothing else is emulated.
 
 --emirq starts with EMIRQ latched in ICEMSR; unmasking MEMIQ in IMR while
@@ -24,6 +25,7 @@ import argparse
 import os
 import pty
 import select
+import time
 import tty
 
 IBUFF = 0xFFFFFFC0
@@ -98,6 +100,11 @@ def record(text):
 def memtest(load):
     global dead
     head = bytes(read(load + i) for i in range(2))
+    if head == b"\x2e\x3c":
+        # rt's program: 18 cycles a turn at 16.58 MHz, then done
+        count = int.from_bytes(bytes(read(load + 2 + i) for i in range(4)), "big")
+        time.sleep(count * 18 / 16.58e6)
+        return b"D"
     if head != b"\x60\x00":
         return b""
     if a.memdead:

@@ -45,3 +45,24 @@ static inline int memtest_trampoline(uint8_t buf[6], uint32_t addr)
 	return 6;
 }
 
+/*
+ * rt's program: spins count times (the long at RETURNTEST_COUNT) without
+ * touching memory, says 'D' on UART1, runs what is in the six bytes at
+ * RETURNTEST_SLOT (nops, or returntest_a1 to lose A1) and goes back to
+ * the bootloader
+ */
+#define RETURNTEST_COUNT 2
+#define RETURNTEST_SLOT 24
+static const uint8_t returntest_prog[] = {
+	0x2e, 0x3c, 0x00, 0x00, 0x00, 0x01,	/* move.l #count, %d7 */
+	0x53, 0x87,				/* 1: subq.l #1, %d7 */
+	0x66, 0xfc,				/* bne.s 1b */
+	0x08, 0x38, 0x00, 0x05, 0xf9, 0x06,	/* 2: btst.b #5, UTX1 */
+	0x67, 0xf8,				/* beq.s 2b */
+	0x11, 0xfc, 0x00, 0x44, 0xf9, 0x07,	/* move.b #'D', UTX1 + 1 */
+	0x4e, 0x71, 0x4e, 0x71, 0x4e, 0x71,	/* nop; nop; nop */
+	0x4e, 0xf8, 0xff, 0x5a,			/* jmp 0xffffff5a */
+};
+static const uint8_t returntest_a1[6] = {
+	0x22, 0x7c, 0x12, 0x34, 0x56, 0x78,	/* movea.l #0x12345678, %a1 */
+};

@@ -326,6 +326,37 @@ int main(void)
 	 */
 	expectfail("one bit stuck high", STUCK_CELL, 18, 0x45000, 5, 0x45000);
 
+	/* rt's program, through the instruction buffer: spins, says D, goes back */
+	{
+		uint32_t load = 0x10000;
+		bool back = false;
+		size_t i;
+
+		memset(ram, 0, ramsize);
+		memcpy(ram + load, returntest_prog, sizeof(returntest_prog));
+		memtest_put32(ram + load + RETURNTEST_COUNT, 1000);
+		outlen = 0;
+		stray = 0;
+		for (i = 0; i < sizeof(ibuff); i += 2) {
+			ibuff[i] = 0x4e;
+			ibuff[i + 1] = 0x71;
+		}
+		memtest_trampoline(ibuff, load);
+		m68k_pulse_reset();
+		m68k_set_reg(M68K_REG_SR, 0x2700);
+		m68k_set_reg(M68K_REG_SP, STACK);
+		m68k_set_reg(M68K_REG_PC, IBUFF);
+		for (i = 0; i < 100 && !back; i++) {
+			m68k_execute(1000);
+			back = (m68k_get_reg(NULL, M68K_REG_PC) & 0xffffff) == BOOTLOADER;
+		}
+		printf("rt's program: %s, said %.*s\n", back ? "came back" : "DID NOT come back",
+		       (int) outlen, out);
+		check(back, "rt's program goes back to the bootloader");
+		check(outlen == 1 && out[0] == 'D', "rt's program says D");
+		check(stray == 0, "rt's program touches nothing but UART1");
+	}
+
 	/* what the board's 32M costs, from a 4M run */
 	ramsize = 4 * 1024 * 1024;
 	{

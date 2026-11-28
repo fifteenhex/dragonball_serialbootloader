@@ -16,6 +16,7 @@
 #include <poll.h>
 #include <assert.h>
 #include <getopt.h>
+#include <time.h>
 
 #include "readbytes.h"
 #include "memtest.h"
@@ -724,6 +725,7 @@ static void printhelp() {
 			"fw\t- flash write:\t<src start> <dst start> <len>\n"
 			"d\t- disassemble:\t<start address> <len>\n"
 			"r\t- run, start executing from address, read input:\t <address>\n"
+			"rt\t- return test, does the bootloader come back from code it runs:\t[ibuff|ram|a1 [<address> [<seconds>]]]\n"
 			"g\t- go, start executing from address and exit:\t<address>\n"
 			"e\t- exit\n"
 			"?\t- help\n");
@@ -1070,6 +1072,78 @@ static bool memtest_run(uint32_t load, uint32_t start, uint32_t end) {
 	return passed;
 }
 
+/*
+ * Does the bootloader come back from code it ran? A program that spins
+ * for a while (none by default) without touching memory, says 'D' and
+ * jumps back, run from RAM through the instruction buffer and then
+ * directly, as an execution b-record naming it. rt a1 runs it through the
+ * instruction buffer with A1 lost on the way back.
+ */
+static void cmd_returntest(char* command) {
+	uint8_t back[sizeof(returntest_prog)];
+	char mode[8] = "", rec[64];
+	uint32_t addr = 0x100000, seconds = 0;
+	int args = sscanf(command + 2, " %7s 0x%"SCNx32" %"SCNu32, mode, &addr, &seconds);
+	bool a1 = args >= 1 && !strcmp(mode, "a1");
+	bool ibuff = args < 1 || a1 || !strcmp(mode, "ibuff");
+	bool ram = args < 1 || !strcmp(mode, "ram");
+	uint8_t check[sizeof(back)];
+
+	if (!ibuff && !ram) {
+		printf("rt [ibuff|ram|a1 [0xADDR [SECONDS]]]\n");
+		return;
+	}
+	/* 18 cycles a turn, at 16.58 MHz; SDRAM wait states make it slower */
+	uint32_t count = seconds ? seconds * (16580000 / 18) : 1;
+	memcpy(back, returntest_prog, sizeof(back));
+	if (a1)
+		memcpy(back + RETURNTEST_SLOT, returntest_a1, sizeof(returntest_a1));
+	for (int i = 0; i < 4; i++)
+		back[RETURNTEST_COUNT + i] = count >> (24 - 8 * i);
+	int len = createbrecord(rec, addr, sizeof(back), (uint8_t*) back);
+	writeandreadback(uartfd, rec, len);
+	readmemory(uartfd, addr, sizeof(check), check);
+	if (memcmp(back, check, sizeof(back))) {
+		printf("  the jump back did not load at 0x%08"PRIx32"\n", addr);
+		return;
+	}
+	for (int i = 0; i < 2; i++) {
+		bool viaibuff = i == 0;
+		if (viaibuff ? !ibuff : !ram)
+			continue;
+		printf("  0x%08"PRIx32" run %s%s%s: ", addr,
+				viaibuff ? "through the instruction buffer" : "directly",
+				a1 ? ", losing A1" : "", seconds ? ", spinning first" : "");
+		fflush(stdout);
+		time_t t0 = time(NULL);
+		int c;
+		startat(addr, viaibuff);
+		/* nothing is sent to the board while it spins */
+		long limit = seconds * 10 + 5;
+		do {
+			c = readbyte(1000);
+			if (seconds && c < 0) {
+				printf("\r  0x%08"PRIx32" run %s, spinning first: waited %ld s (up to %ld)",
+						addr, viaibuff ? "through the instruction buffer" : "directly",
+						(long) (time(NULL) - t0), limit);
+				fflush(stdout);
+			}
+		} while (c != 'D' && time(NULL) - t0 < limit);
+		if (seconds)
+			printf("\n  ");
+		if (c != 'D') {
+			printf("the program did not finish (%ld s)\n", (long) (time(NULL) - t0));
+			bail();
+		}
+		if (bootloaderback())
+			printf("came back after %ld s\n", (long) (time(NULL) - t0));
+		else {
+			printf("did NOT come back (%ld s)\n", (long) (time(NULL) - t0));
+			bail();
+		}
+	}
+}
+
 static void cmd_memorytest(char* command) {
 	uint32_t start = 0, len = target->ramsize;
 	int args = sscanf(command + 2, " 0x%"SCNx32" %"SCNi32, &start, &len);
@@ -1286,7 +1360,10 @@ static bool parsecmd(char* command) {
 		break;
 
 	case 'r':
-		cmd_go(command, true);
+		if (command[1] == 't')
+			cmd_returntest(command);
+		else
+			cmd_go(command, true);
 		break;
 	case 'g':
 		cmd_go(command, false);

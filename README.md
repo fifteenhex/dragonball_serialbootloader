@@ -57,6 +57,12 @@ only D0-D6 and A0). Code that returns to it with `jmp 0xffffff5a` must
 leave those as they were; the memory test saves and restores every
 register.
 
+`rt` runs a program that jumps back to the bootloader and reports
+whether the bootloader answers afterwards: `rt ibuff` starts it through
+the instruction buffer, `rt ram` with an execution b-record naming it,
+`rt a1` through the instruction buffer with A1 changed before the jump.
+An address and a number of seconds to spin first may follow.
+
 `meson test` runs `memtest.S` on Musashi's 68000 against a pretend SDRAM
 (`tests/memtest_sim.c`): good memory, and each kind of fault the test is
 meant to find, checking it reports the right test and address and gives
