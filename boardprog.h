@@ -23,12 +23,35 @@
 #define MEMTEST_START	0
 #define MEMTEST_END	1
 
+/* flashprog */
+#define FLASHPROG_OP		0
+#define FLASHPROG_CMDSET	1	/* the CFI primary command set */
+#define FLASHPROG_BASE		2	/* the flash chip's base address */
+#define FLASHPROG_ADDR		3
+#define FLASHPROG_LEN		4
+#define FLASHPROG_SRC		5
+
+#define FLASHPROG_OP_QUERY	1	/* IDs and the CFI table */
+#define FLASHPROG_OP_ERASE	2	/* the block at addr, len long */
+#define FLASHPROG_OP_PROGRAM	3	/* len bytes from src to addr, erased */
+#define FLASHPROG_OP_CRC	4	/* CRC-32 of [addr, addr + len) */
+
+#define FLASHPROG_CMDSET_INTEL	0x0001
+#define FLASHPROG_CMDSET_AMD	0x0002
+#define FLASHPROG_CMDSET_INTEL_EXT 0x0003
+
+#define FLASHPROG_ERR_TIMEOUT	1
+#define FLASHPROG_ERR_DEVICE	2	/* AMD DQ5, Intel status error bits */
+#define FLASHPROG_ERR_VERIFY	3
+
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
 #ifndef __m68k__
 extern uint8_t _binary_memtest_start[];
 extern const unsigned int _binary_memtest_size;
+extern uint8_t _binary_flashprog_start[];
+extern const unsigned int _binary_flashprog_size;
 
 static inline void prog_put32(uint8_t* p, uint32_t v)
 {

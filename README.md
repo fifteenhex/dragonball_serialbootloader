@@ -63,10 +63,27 @@ the instruction buffer, `rt ram` with an execution b-record naming it,
 `rt a1` through the instruction buffer with A1 changed before the jump.
 An address and a number of seconds to spin first may follow.
 
+## Flash
+
+The flash is the CFI chip at the board's flash base (0x1000000 on
+`vzads`, 0x2000000 on `vzads-dgp`), 16 bit, with the AMD or the Intel
+command set. The work is done on the board by `progs/flashprog.c`.
+
+| Command | |
+|---------|-|
+| `fi` | the chip's IDs, size, command set and blocks |
+| `fe 0xADDR LEN` | erase the blocks the range touches |
+| `fw 0xSRC 0xDST LEN` | from RAM to the flash: erase, program, compare CRCs |
+| `fu FILE` | write a file (U-Boot) at the flash base, through RAM at 0x100000 |
+
+`fu` checks the upload's CRC in RAM against the file's before writing,
+and the flash's after. A U-Boot built for the board starts from the
+flash after a reset without EMUBRK held low.
+
 ## Programs run on the board
 
 `progs/` holds what the tool loads into the SDRAM and runs: the memory
-test. They are C with a small entry
+test and the flash operations. They are C with a small entry
 (`progs/crt0.S`) that saves every register, runs `main()` on a stack of
 its own and goes back to the bootloader; the header the host patches is
 in `boardprog.h`. They are position independent (`-mpcrel`).
@@ -76,18 +93,22 @@ as Buildroot's does with its patch (Debian's does not):
 
     meson setup build -Dm68k_prog_cross_prefix=<sdk>/bin/m68k-buildroot-linux-gnu-
 
-Without that the checked in `memtest_prebuilt.c` is used. They cannot use libgcc, which is built
+Without that the checked in `memtest_prebuilt.c` and
+`flashprog_prebuilt.c` are used. They cannot use libgcc, which is built
 for the 68060 in that SDK, so no 32-bit multiplication or division.
 
-`meson test` runs the memory test on Musashi's 68000 against a pretend
-SDRAM (`tests/memtest_sim.c`), with good memory and each kind of fault it
-is meant to find, checking what it reports, that it leaves its code
-alone and that the bootloader gets its registers back.
+`meson test` runs them on Musashi's 68000: the memory test against a
+pretend SDRAM (`tests/memtest_sim.c`) with good memory and each kind of
+fault it is meant to find, and the flash operations against pretend AMD
+and Intel chips (`tests/flashprog_sim.c`) with and without faults,
+checking what they report, what they leave in memory and that the
+bootloader gets its registers back.
 
 `tools/fakeboard.py` is a pretend board in bootstrap mode on a pty
 (`bootloader --port=` what it prints), for trying the tool without one;
 `--emirq` starts it with that interrupt latched, and `--memfail` makes
-the memory test report a failure.
+the memory test report a failure. It answers the flash operations as a
+2M AMD chip.
 
 ## With a crumpet
 

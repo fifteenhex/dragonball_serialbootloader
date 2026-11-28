@@ -45,7 +45,7 @@ endif
 # keeps word and long accesses aligned on the 68000 (Buildroot's gcc has
 # the patch). Without one the checked in copies are used.
 prog_prefix = get_option('m68k_prog_cross_prefix')
-progs = [['memtest', 'MTST']]
+progs = [['memtest', 'MTST'], ['flashprog', 'FLSH']]
 prog_c = []
 if prog_prefix != ''
   prog_gcc = find_program(prog_prefix + 'gcc')
@@ -128,6 +128,12 @@ musashi_cpu_dep = dependency('musashi-cpu', required : get_option('memtest_sim')
 if musashi_cpu_dep.found()
   test('memtest', executable('memtest_sim',
       'tests/memtest_sim.c', prog_c,
+      include_directories : include_directories('.'),
+      dependencies : musashi_cpu_dep,
+      build_by_default : false),
+    timeout : 300)
+  test('flashprog', executable('flashprog_sim',
+      'tests/flashprog_sim.c', prog_c,
       include_directories : include_directories('.'),
       dependencies : musashi_cpu_dep,
       build_by_default : false),

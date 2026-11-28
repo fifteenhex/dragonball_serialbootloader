@@ -559,13 +559,16 @@ struct board {
 	const struct initstep* steps;
 	int nsteps;
 	uint32_t ramsize; /* SDRAM at 0, for mt */
+	uint32_t flashbase, flashsize;
 };
 
-#define BOARD(n, d, s, r) { n, d, s, sizeof(s) / sizeof(s[0]), r }
+#define BOARD(n, d, s, r, fb, fs) { n, d, s, sizeof(s) / sizeof(s[0]), r, fb, fs }
 
 static const struct board boards[] = {
-	BOARD("vzads", "stock VZ-ADS: 2M flash at 16M, 8M SDRAM", init_vzads, 8 * 1024 * 1024),
-	BOARD("vzads-dgp", "VZ-ADS with 8M flash at 32M, 1M NVRAM at 48M, 32M SDRAM", init_vzadsdgp, 32 * 1024 * 1024),
+	BOARD("vzads", "stock VZ-ADS: 2M flash at 16M, 8M SDRAM", init_vzads, 8 * 1024 * 1024,
+			0x1000000, 2 * 1024 * 1024),
+	BOARD("vzads-dgp", "VZ-ADS with 8M flash at 32M, 1M NVRAM at 48M, 32M SDRAM", init_vzadsdgp, 32 * 1024 * 1024,
+			0x2000000, 8 * 1024 * 1024),
 };
 
 static const struct board* target = &boards[1];
@@ -721,8 +724,11 @@ static void printhelp() {
 			"mt\t- memory test, run on the board:\t[<start address> <len>], the SDRAM if not given\n"
 			"ms\t- memory test, slow, driven from here, all of the SDRAM\n"
 			"ub\t- upload binary:\t<start address> <file>\n"
+			"fi\t- flash info: the chip at the board's flash base\n"
+			"fe\t- flash erase:\t<start address> <len>\n"
+			"fu\t- flash upload: write a file (U-Boot) at the flash base:\t<file>\n"
 			"ue\t- upload elf\n"
-			"fw\t- flash write:\t<src start> <dst start> <len>\n"
+			"fw\t- flash write, from RAM:\t<src start> <dst start> <len>\n"
 			"d\t- disassemble:\t<start address> <len>\n"
 			"r\t- run, start executing from address, read input:\t <address>\n"
 			"rt\t- return test, does the bootloader come back from code it runs:\t[ibuff|ram|a1 [<address> [<seconds>]]]\n"
@@ -1191,6 +1197,366 @@ static void cmd_memorytest(char* command) {
 		printf("memory test FAILED\n");
 }
 
+/*
+ * Flash, through progs/flashprog.c: it is loaded at FLASHPROG_LOAD and
+ * run once per operation. fu loads the file at FLASH_BUFFER first.
+ */
+#define FLASHPROG_LOAD	0x10000
+#define FLASH_BUFFER	0x100000
+
+struct flashinfo {
+	bool known;
+	uint32_t base, size;
+	int cmdset;
+	uint16_t id[16];
+	int nregions;
+	struct {
+		uint32_t blocks, blocksize;
+	} region[8];
+};
+
+static struct flashinfo flash;
+
+static int uploadfile(uint32_t address, const char* file);
+
+struct flashresult {
+	bool ok;
+	uint16_t id[16], cfi[0x40];	/* cfi[i] is CFI word 0x10 + i */
+	uint32_t crc;
+};
+
+static uint32_t crc32_buf(uint32_t crc, const uint8_t* p, size_t len) {
+	crc = ~crc;
+	while (len--) {
+		crc ^= *p++;
+		for (int i = 0; i < 8; i++)
+			crc = (crc >> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+	}
+	return ~crc;
+}
+
+static uint16_t readword(void) {
+	uint16_t v = 0;
+
+	for (int i = 0; i < 2; i++) {
+		int b = readbyte(ECHOTIMEOUT_MS);
+		if (b < 0) {
+			printf("\n  flashprog went quiet\n");
+			bail();
+		}
+		v = (v << 8) | b;
+	}
+	return v;
+}
+
+static const char* flash_errors[] = { "?", "timed out", "reported an error", "verify failed" };
+
+/* One flashprog operation; progress prints dots as 4K blocks if set */
+static bool flashprog_run(uint32_t op, uint32_t addr, uint32_t len, uint32_t src,
+		struct flashresult* r, const char* progress) {
+	uint32_t params[] = {
+		[FLASHPROG_OP] = op,
+		[FLASHPROG_CMDSET] = flash.cmdset,
+		[FLASHPROG_BASE] = flash.base ? flash.base : target->flashbase,
+		[FLASHPROG_ADDR] = addr,
+		[FLASHPROG_LEN] = len,
+		[FLASHPROG_SRC] = src,
+	};
+	uint32_t dots = 0;
+	bool done = false;
+	int c;
+
+	memset(r, 0, sizeof(*r));
+	if (!prog_load(_binary_flashprog_start, _binary_flashprog_size, FLASHPROG_LOAD,
+			params, sizeof(params) / sizeof(params[0])))
+		return false;
+	startat(FLASHPROG_LOAD, true);
+
+	while (!done) {
+		c = readbyte(ECHOTIMEOUT_MS);
+		switch (c) {
+		case -1:
+			printf("\n  flashprog went quiet and did not come back\n");
+			bail();
+			break;
+		case 'S':
+			break;
+		case 'I':
+			for (int i = 0; i < 16; i++)
+				r->id[i] = readword();
+			break;
+		case 'Q':
+			for (int i = 0; i < 0x40; i++)
+				r->cfi[i] = readword();
+			break;
+		case 'C':
+			r->crc = (uint32_t) readword() << 16;
+			r->crc |= readword();
+			break;
+		case '.':
+			dots++;
+			if (progress) {
+				uint32_t n = dots * 4096 > len ? len : dots * 4096;
+				printf("\33[2K\r  %s: %"PRIu32" of %"PRIu32" bytes", progress, n, len);
+				fflush(stdout);
+			}
+			break;
+		case 'K':
+			r->ok = true;
+			done = true;
+			break;
+		case 'F': {
+			int code = readbyte(ECHOTIMEOUT_MS);
+			uint32_t at = (uint32_t) readword() << 16;
+			at |= readword();
+			uint32_t want = (uint32_t) readword() << 16;
+			want |= readword();
+			uint32_t got = (uint32_t) readword() << 16;
+			got |= readword();
+			printf("\n  flash %s at 0x%08"PRIx32": wanted 0x%04"PRIx32", read 0x%04"PRIx32"\n",
+					code > 0 && code < 4 ? flash_errors[code] : "failed", at, want, got);
+			done = true;
+			break;
+		}
+		default:
+			printf("\n  unexpected 0x%02x from flashprog\n", c);
+			break;
+		}
+	}
+	if (progress)
+		printf("\n");
+	while ((c = readbyte(2000)) >= 0 && c != 'E')
+		;
+	if (!bootloaderback()) {
+		printf("  the bootloader did not come back after flashprog\n");
+		bail();
+	}
+	return r->ok;
+}
+
+static const struct {
+	uint16_t id;
+	const char* name;
+} flash_vendors[] = {
+	{ 0x01, "AMD/Spansion" }, { 0x04, "Fujitsu" }, { 0x1f, "Atmel" },
+	{ 0x20, "ST/Numonyx" }, { 0x37, "AMIC" }, { 0x89, "Intel" },
+	{ 0xb0, "Sharp" }, { 0xbf, "SST" }, { 0xc2, "Macronix" },
+	{ 0xda, "Winbond" }, { 0xec, "Samsung" },
+};
+
+/* Query the chip at the board's flash base and work out its block map */
+static bool flash_detect(bool verbose) {
+	struct flashresult r;
+	uint16_t* q = r.cfi - 0x10;	/* q[n] is CFI word n */
+
+	flash.known = false;
+	flash.base = target->flashbase;
+	flash.cmdset = 0;
+	if (!flashprog_run(FLASHPROG_OP_QUERY, flash.base, 0, 0, &r, NULL))
+		return false;
+	memcpy(flash.id, r.id, sizeof(flash.id));
+
+	if ((q[0x10] & 0xff) != 'Q' || (q[0x11] & 0xff) != 'R' || (q[0x12] & 0xff) != 'Y') {
+		printf("no CFI flash at 0x%08"PRIx32" (IDs 0x%04x 0x%04x, query 0x%04x 0x%04x 0x%04x)\n",
+				flash.base, r.id[0], r.id[1], q[0x10], q[0x11], q[0x12]);
+		return false;
+	}
+	flash.cmdset = (q[0x13] & 0xff) | (q[0x14] & 0xff) << 8;
+	flash.size = 1u << (q[0x27] & 0xff);
+	flash.nregions = q[0x2c] & 0xff;
+	if (flash.nregions > 8)
+		flash.nregions = 8;
+	for (int i = 0; i < flash.nregions; i++) {
+		uint16_t* e = q + 0x2d + 4 * i;
+		uint32_t units = (e[2] & 0xff) | (e[3] & 0xff) << 8;
+		flash.region[i].blocks = ((e[0] & 0xff) | (e[1] & 0xff) << 8) + 1;
+		flash.region[i].blocksize = units ? units * 256 : 128;
+	}
+	/*
+	 * Older AMD top boot parts list their regions from the top; the
+	 * primary extended table says which (boot flag 3 = top)
+	 */
+	uint32_t ext = (q[0x15] & 0xff) | (q[0x16] & 0xff) << 8;
+	if (flash.cmdset == FLASHPROG_CMDSET_AMD && ext >= 0x10 && ext + 0xf < 0x50 &&
+			(q[ext] & 0xff) == 'P' && (q[ext + 0xf] & 0xff) == 3 &&
+			((q[ext + 3] & 0xff) < '1' || ((q[ext + 3] & 0xff) == '1' && (q[ext + 4] & 0xff) < '1'))) {
+		for (int i = 0; i < flash.nregions / 2; i++) {
+			typeof(flash.region[0]) t = flash.region[i];
+			flash.region[i] = flash.region[flash.nregions - 1 - i];
+			flash.region[flash.nregions - 1 - i] = t;
+		}
+	}
+	flash.known = true;
+
+	if (verbose) {
+		const char* vendor = "unknown";
+		for (int i = 0; i < sizeof(flash_vendors) / sizeof(flash_vendors[0]); i++)
+			if ((r.id[0] & 0xff) == flash_vendors[i].id)
+				vendor = flash_vendors[i].name;
+		printf("flash at 0x%08"PRIx32": %s (0x%02x), device 0x%04x", flash.base,
+				vendor, r.id[0] & 0xff, r.id[1]);
+		if (flash.cmdset == FLASHPROG_CMDSET_AMD && r.id[1] == 0x227e)
+			printf(" 0x%04x 0x%04x", r.id[0xe], r.id[0xf]);
+		printf("\n  %"PRIu32"K, %s command set (0x%04x), x%s, write buffer %u bytes\n",
+				flash.size / 1024,
+				flash.cmdset == FLASHPROG_CMDSET_AMD ? "AMD" :
+				flash.cmdset == FLASHPROG_CMDSET_INTEL || flash.cmdset == FLASHPROG_CMDSET_INTEL_EXT ?
+						"Intel" : "unsupported",
+				flash.cmdset, (q[0x28] & 0xff) == 1 ? "16" : (q[0x28] & 0xff) == 2 ? "8/x16" : "?",
+				(q[0x2a] & 0xff) ? 1u << (q[0x2a] & 0xff) : 0);
+		uint32_t a = flash.base;
+		for (int i = 0; i < flash.nregions; i++) {
+			printf("  0x%08"PRIx32": %"PRIu32" blocks of %"PRIu32"K\n", a,
+					flash.region[i].blocks, flash.region[i].blocksize / 1024);
+			a += flash.region[i].blocks * flash.region[i].blocksize;
+		}
+		if (flash.size < target->flashsize)
+			printf("  the board has %"PRIu32"K of flash: only this chip is used\n",
+					target->flashsize / 1024);
+	}
+	if (flash.cmdset != FLASHPROG_CMDSET_AMD && flash.cmdset != FLASHPROG_CMDSET_INTEL &&
+			flash.cmdset != FLASHPROG_CMDSET_INTEL_EXT) {
+		printf("command set 0x%04x is not supported\n", flash.cmdset);
+		flash.known = false;
+	}
+	return flash.known;
+}
+
+static bool flash_ready(void) {
+	return flash.known || flash_detect(true);
+}
+
+/* Erase every block that [addr, addr + len) touches */
+static bool flash_erase(uint32_t addr, uint32_t len) {
+	struct flashresult r;
+	uint32_t a = flash.base, end = addr + len;
+
+	if (addr < flash.base || end > flash.base + flash.size || !len) {
+		printf("0x%08"PRIx32"-0x%08"PRIx32" is not in the flash\n", addr, end - 1);
+		return false;
+	}
+	for (int i = 0; i < flash.nregions; i++) {
+		for (uint32_t b = 0; b < flash.region[i].blocks; b++) {
+			uint32_t size = flash.region[i].blocksize;
+			if (a < end && a + size > addr) {
+				printf("\33[2K\r  erasing 0x%08"PRIx32" (%"PRIu32"K)", a, size / 1024);
+				fflush(stdout);
+				if (!flashprog_run(FLASHPROG_OP_ERASE, a, size, 0, &r, NULL))
+					return false;
+			}
+			a += size;
+		}
+	}
+	printf("\n");
+	return true;
+}
+
+/* len bytes from src in RAM to dst in flash: erase, program, compare CRCs */
+static bool flash_write(uint32_t src, uint32_t dst, uint32_t len) {
+	struct flashresult r;
+	uint32_t want;
+
+	if ((src | dst | len) & 1) {
+		printf("want even addresses and length\n");
+		return false;
+	}
+	if (src < FLASHPROG_LOAD + prog_memsize(_binary_flashprog_start) &&
+			src + len > FLASHPROG_LOAD) {
+		printf("0x%08"PRIx32"-0x%08"PRIx32" overlaps flashprog at 0x%08x\n",
+				src, src + len - 1, FLASHPROG_LOAD);
+		return false;
+	}
+	if (!flashprog_run(FLASHPROG_OP_CRC, src, len, 0, &r, "checking the source"))
+		return false;
+	want = r.crc;
+	if (!flash_erase(dst, len))
+		return false;
+	if (!flashprog_run(FLASHPROG_OP_PROGRAM, dst, len, src, &r, "programming"))
+		return false;
+	if (!flashprog_run(FLASHPROG_OP_CRC, dst, len, 0, &r, "checking the flash"))
+		return false;
+	if (r.crc != want) {
+		printf("  CRC of the flash 0x%08"PRIx32", of the source 0x%08"PRIx32"\n", r.crc, want);
+		return false;
+	}
+	printf("  0x%08"PRIx32"-0x%08"PRIx32" written, CRC 0x%08"PRIx32"\n", dst, dst + len - 1, want);
+	return true;
+}
+
+static void cmd_flashinfo(char* command) {
+	flash_detect(true);
+}
+
+static void cmd_flasherase(char* command) {
+	uint32_t addr, len;
+
+	if (sscanf(command + 2, " 0x%"SCNx32" %"SCNi32, &addr, &len) != 2) {
+		printf("fe 0xADDR LEN\n");
+		return;
+	}
+	if (flash_ready() && flash_erase(addr, len))
+		printf("erased\n");
+}
+
+static void cmd_flashwrite(char* command) {
+	uint32_t src, dst, len;
+
+	if (sscanf(command + 2, " 0x%"SCNx32" 0x%"SCNx32" %"SCNi32, &src, &dst, &len) != 3) {
+		printf("fw 0xSRC 0xDST LEN\n");
+		return;
+	}
+	if (flash_ready() && !flash_write(src, dst, len))
+		printf("flash write FAILED\n");
+}
+
+/* A file (U-Boot) into the flash at its base, through FLASH_BUFFER */
+static void cmd_flashupload(char* command) {
+	static uint8_t data[4 * 1024 * 1024];
+	struct flashresult r;
+	char file[256];
+	FILE* f;
+	size_t len;
+
+	if (sscanf(command + 2, " %255[^\n]", file) != 1) {
+		printf("fu FILE\n");
+		return;
+	}
+	if (!flash_ready())
+		return;
+	f = fopen(file, "r");
+	if (!f) {
+		printf("failed to open \"%s\"\n", file);
+		return;
+	}
+	len = fread(data, 1, sizeof(data), f);
+	fclose(f);
+	if (len > flash.size) {
+		printf("%zu bytes do not fit in %"PRIu32"K of flash\n", len, flash.size / 1024);
+		return;
+	}
+	if (uploadfile(FLASH_BUFFER, file) != (int) len)
+		return;
+	if (len & 1) {
+		/* an erased byte to make it even */
+		char rec[64];
+		uint8_t ff = 0xff;
+		int n = createbrecord(rec, FLASH_BUFFER + len, 1, &ff);
+		writeandreadback(uartfd, rec, n);
+		data[len++] = 0xff;
+	}
+	if (!flashprog_run(FLASHPROG_OP_CRC, FLASH_BUFFER, len, 0, &r, "checking the upload"))
+		return;
+	if (r.crc != crc32_buf(0, data, len)) {
+		printf("  the upload is corrupt: CRC 0x%08"PRIx32" in RAM, 0x%08"PRIx32" in the file\n",
+				r.crc, crc32_buf(0, data, len));
+		return;
+	}
+	if (flash_write(FLASH_BUFFER, flash.base, len))
+		printf("%s is in the flash at 0x%08"PRIx32"\n", file, flash.base);
+	else
+		printf("flash write FAILED\n");
+}
+
 static void cmd_memorydump(char* command) {
 
 	uint32_t address = 0;
@@ -1245,39 +1611,43 @@ static void cmd_memorydump(char* command) {
 
 //#define USEFASTERUPLOAD
 
+/* file into memory at address through b-records; its length, or -1 */
+static int uploadfile(uint32_t address, const char* file) {
+	char brecordbuff[DATABRECORDLEN(BRECORDMAXPAYLOAD)];
+	uint8_t buff[BRECORDMAXPAYLOAD];
+	int written = 0;
+	size_t read;
+	FILE* f = fopen(file, "r");
+
+	if (f == NULL) {
+		printf("failed to open \"%s\"\n", file);
+		return -1;
+	}
+	printf("loading \"%s\" to 0x%"PRIx32"\n", file, address);
+	printf("\n");
+	while ((read = fread(buff, 1, sizeof(buff), f)) != 0) {
+#ifdef USEFASTERUPLOAD
+		writememory(uartfd, address + written, read, buff);
+#else
+		int len = createbrecord(brecordbuff, address + written, read, buff);
+		writeandreadback(uartfd, brecordbuff, len);
+#endif
+		written += read;
+		printf("\33[2K\r%d bytes", written);
+		fflush(stdout);
+	}
+	printf("\n");
+	fclose(f);
+	printf("wrote %d bytes\n", written);
+	return written;
+}
+
 static void cmd_uploadbinary(char* command) {
 	uint32_t address = 0;
-	char brecordbuff[DATABRECORDLEN(BRECORDMAXPAYLOAD)];
 	char file[256];
-	if (sscanf(command + 2, " 0x%"SCNx32" %255[^\n]s", &address, file) == 2) {
-		printf("loading \"%s\" to 0x%"PRIx32"\n", file, address);
-		FILE* f = fopen(file, "r");
-		int written = 0;
-		if (f != NULL) {
-			uint8_t buff[BRECORDMAXPAYLOAD];
-			size_t read;
-			printf("\n");
-			while ((read = fread(buff, 1, sizeof(buff), f)) != 0) {
-				if (read > 0) {
-#ifdef USEFASTERUPLOAD
-					writememory(uartfd, address + written, read, buff);
-#else
-					int len = createbrecord(brecordbuff, address + written,
-							read, buff);
-					writeandreadback(uartfd, brecordbuff, len);
-#endif
-					written += read;
-					printf("\33[2K\r%d bytes", written);
-					fflush(stdout);
-					//break;
-				}
-			}
-			printf("\n");
-			fclose(f);
-			printf("wrote %d bytes\n", written);
-		} else
-			printf("failed to open \"%s\"\n", file);
-	}
+
+	if (sscanf(command + 2, " 0x%"SCNx32" %255[^\n]s", &address, file) == 2)
+		uploadfile(address, file);
 }
 
 unsigned int m68k_read_disassembler_8(unsigned int address) {
@@ -1377,6 +1747,24 @@ static bool parsecmd(char* command) {
 		case 'b':
 			cmd_uploadbinary(command);
 			break;
+		}
+		break;
+	case 'f':
+		switch (command[1]) {
+		case 'i':
+			cmd_flashinfo(command);
+			break;
+		case 'e':
+			cmd_flasherase(command);
+			break;
+		case 'w':
+			cmd_flashwrite(command);
+			break;
+		case 'u':
+			cmd_flashupload(command);
+			break;
+		default:
+			printf("bad input\n");
 		}
 		break;
 

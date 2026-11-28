@@ -12,7 +12,8 @@ sends the bytes it would, or follows a jmp there. SDCTRL's IP and MR
 command bits clear themselves.
 
 Code it is told to run is recognised, not run: memtest answers as it
-would with good memory (tests/memtest_sim.c runs the real thing), and
+would with good memory, flashprog as it would with a 2M AMD flash
+(tests/memtest_sim.c and tests/flashprog_sim.c run the real things), and
 rt's program says 'D' after as long as its loop takes at 16.58 MHz.
 Nothing else is emulated.
 
@@ -27,6 +28,7 @@ import pty
 import select
 import time
 import tty
+import zlib
 
 IBUFF = 0xFFFFFFC0
 ICEMSR = 0xFFFFFD0E
@@ -97,7 +99,8 @@ def record(text):
     return b""
 
 
-PROG_PARAMS = 20     # boardprog.h
+PROG_ID = 8          # boardprog.h
+PROG_PARAMS = 20
 
 
 def param(load, i):
@@ -105,9 +108,41 @@ def param(load, i):
     return int.from_bytes(bytes(read(a + j) for j in range(4)), "big")
 
 
+# The flash flashprog finds: 2M, AMD command set, 8 blocks of 8K then 31 of 64K
+FLASH_ID = [0x0001, 0x2249] + [0] * 14
+FLASH_CFI = [0] * 0x50
+FLASH_CFI[0x10:0x1b] = [ord("Q"), ord("R"), ord("Y"), 0x02, 0, 0x40, 0, 0, 0, 0, 0]
+FLASH_CFI[0x27:0x2d] = [0x15, 0x01, 0x00, 0x05, 0x00, 0x02]
+FLASH_CFI[0x2d:0x35] = [0x07, 0x00, 0x20, 0x00, 0x1e, 0x00, 0x00, 0x01]
+FLASH_CFI[0x40:0x50] = [ord("P"), ord("R"), ord("I"), ord("1"), ord("3"),
+                        0x0c, 0x02, 0x01, 0x01, 0x04, 0, 0, 0, 0xb5, 0xc5, 0x02]
+
+
+def flashprog(load):
+    op, addr, length, src = (param(load, i) for i in (0, 3, 4, 5))
+    out = b"S"
+    if op == 1:
+        out += b"I" + b"".join(w.to_bytes(2, "big") for w in FLASH_ID)
+        out += b"Q" + b"".join(w.to_bytes(2, "big") for w in FLASH_CFI[0x10:0x50])
+    elif op == 2:
+        for i in range(length):
+            mem[addr + i] = 0xff
+    elif op == 3:
+        for i in range(length):
+            mem[addr + i] = read(addr + i) & read(src + i)
+            if (i + 1) % 4096 == 0:
+                out += b"."
+    elif op == 4:
+        crc = zlib.crc32(bytes(read(addr + i) for i in range(length)))
+        out += b"C" + crc.to_bytes(4, "big")
+    return out + b"KE"
+
+
 def memtest(load):
     global dead
     head = bytes(read(load + i) for i in range(2))
+    if head == b"\x60\x00" and bytes(read(load + PROG_ID + i) for i in range(4)) == b"FLSH":
+        return flashprog(load)
     if head == b"\x2e\x3c":
         # rt's program: 18 cycles a turn at 16.58 MHz, then done
         count = int.from_bytes(bytes(read(load + 2 + i) for i in range(4)), "big")
