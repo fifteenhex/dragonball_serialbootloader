@@ -969,6 +969,8 @@ static void cmd_go(char* command, bool readinput) {
 }
 
 static bool parsecmd(char* command) {
+	while (*command == ' ' || *command == '\t')
+		command++;
 	printf("parsing command %s\n", command);
 	bool ret = true;
 	switch (command[0]) {
