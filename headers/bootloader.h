@@ -8,4 +8,11 @@
 #define INSTRUCTIONBUFFER	0xFFFFFFC0
 #define INSTRUCTIONBUFFERSZ	32
 
+/*
+ * Code the bootloader runs goes back to it with jmp BOOTLOADER_LOOP. The
+ * bootloader keeps its state in D0-D6, A0 and A1 (the manual lists only
+ * D0-D6 and A0), which must be as they were.
+ */
+#define BOOTLOADER_LOOP		0xFFFFFF5A
+
 #endif

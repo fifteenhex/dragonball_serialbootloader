@@ -8,6 +8,8 @@ p.add_argument("output")
 p.add_argument("name")
 p.add_argument("--include", action="append", default=[])
 p.add_argument("--size", type=int, help="fail unless the binary is this long")
+p.add_argument("--size-var", action="store_true",
+               help="also define _binary_<name>_size, the length")
 a = p.parse_args()
 
 data = open(a.input, "rb").read()
@@ -22,3 +24,5 @@ with open(a.output, "w") as f:
     for i in range(0, len(data), 12):
         f.write(" " + ", ".join(f"0x{b:02x}" for b in data[i:i + 12]))
         f.write(",\n" if i + 12 < len(data) else " };\n")
+    if a.size_var:
+        f.write(f"const unsigned int _binary_{a.name}_size = {len(data)};\n")

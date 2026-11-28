@@ -20,13 +20,18 @@ jobs:
 
       - run: sudo apt-get update && sudo apt-get install -y meson ninja-build gcc-m68k-linux-gnu binutils-m68k-linux-gnu
 
-      - run: meson setup build -Dblobs=${{ matrix.blobs }} -Dcrumpet=${{ matrix.crumpet }}
+      - run: meson setup build -Dblobs=${{ matrix.blobs }} -Dcrumpet=${{ matrix.crumpet }} -Dmemtest_sim=enabled
 
       - run: ninja -C build
 
-      # the checked in copy must match what the snippet assembles to
+      # the checked in copies must match what the snippets assemble to
       - if: matrix.blobs == 'enabled'
-        run: diff -u readbytes_prebuilt.c build/readbytes.c
+        run: |
+          diff -u readbytes_prebuilt.c build/readbytes.c
+          diff -u memtest_prebuilt.c build/memtest.c
+
+      # memtest.S on an emulated 68000, against good memory and broken
+      - run: meson test -C build --print-errorlogs
 
       - uses: actions/upload-artifact@v7
         with:
