@@ -11,13 +11,16 @@ jobs:
     strategy:
       matrix:
         blobs: [enabled, disabled]
+        crumpet: [enabled, disabled]
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: ${{ matrix.crumpet == 'enabled' }}
 
       - run: sudo apt-get update && sudo apt-get install -y meson ninja-build gcc-m68k-linux-gnu binutils-m68k-linux-gnu
 
-      - run: meson setup build -Dblobs=${{ matrix.blobs }}
+      - run: meson setup build -Dblobs=${{ matrix.blobs }} -Dcrumpet=${{ matrix.crumpet }}
 
       - run: ninja -C build
 
@@ -27,7 +30,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: bootloader-blobs-${{ matrix.blobs }}
+          name: bootloader-blobs-${{ matrix.blobs }}-crumpet-${{ matrix.crumpet }}
           path: |
             build/bootloader
             build/*.bin

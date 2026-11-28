@@ -6,8 +6,34 @@ UART speed), then gives a small monitor for dumping, modifying, uploading
 and disassembling memory. Reads and bulk writes are done by loading small
 68000 snippets into the bootstrap's 32-byte instruction buffer.
 
-The board's serial port is expected at `/dev/ttyUSB0`. Reset it into
-bootstrap mode (EMUBRK low) when told to.
+The board's serial port is expected at `/dev/ttyUSB0` (`--port=TTY` for
+another). Reset it into bootstrap mode (EMUBRK low) when told to.
+
+## Boards and the init sequence
+
+`--board` picks the init sequence; `--board=list` lists them.
+
+| Board | |
+|-------|-|
+| `vzads` | stock VZ-ADS: Motorola's init b-records (2M flash at 16M, 8M SDRAM), without the LCD |
+| `vzads-dgp` (default) | VZ-ADS with 8M flash at 32M, 1M NVRAM at 48M, 32M SDRAM |
+
+Every step is printed with its register, value, meaning and b-record, and
+the register is read back afterwards (`--no-readback` to skip that). A few
+steps only read, to show the interrupt state before it is touched.
+`--step` stops before each write: Enter sends it, `s` skips it, `c` runs
+the rest, `q` quits. If the board stops answering in the middle of a
+b-record the tool says so after 5 s, with what was sent and what came back,
+rather than waiting forever.
+
+Both sequences clear ICEMSR with a word write. Motorola's records write a
+byte at 0xFFFFFD0E, which is the register's reserved high half, so a
+latched EMUIRQ/ICE interrupt is still there when IMR unmasks it, and it is
+taken as a level 7 interrupt with nothing behind the vector table.
+
+`tools/fakeboard.py` is a pretend board in bootstrap mode on a pty
+(`bootloader --port=` what it prints), for trying the tool without one;
+`--emirq` starts it with that interrupt latched.
 
 ## With a crumpet
 

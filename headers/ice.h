@@ -17,9 +17,10 @@
 #define ICEMCR_HMDIS	0x0008
 #define ICEMCR_BBIEN	0x0010
 
-#define ICEMSR_EMUEN	0x0001
+/* the low three are latched, write 1 to clear (Linux has these backwards) */
+#define ICEMSR_EMIRQ	0x0001
 #define ICEMSR_BRKIRQ	0x0002
 #define ICEMSR_BBIRQ	0x0004
-#define ICEMSR_EMIRQ	0x0008
+#define ICEMSR_EMUEN	0x0008
 
 #endif
