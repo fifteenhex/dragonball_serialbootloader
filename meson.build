@@ -45,7 +45,7 @@ endif
 # keeps word and long accesses aligned on the 68000 (Buildroot's gcc has
 # the patch). Without one the checked in copies are used.
 prog_prefix = get_option('m68k_prog_cross_prefix')
-progs = [['memtest', 'MTST'], ['flashprog', 'FLSH']]
+progs = [['memtest', 'MTST'], ['flashprog', 'FLSH'], ['clock', 'CLCK']]
 prog_c = []
 if prog_prefix != ''
   prog_gcc = find_program(prog_prefix + 'gcc')
@@ -55,7 +55,7 @@ if prog_prefix != ''
     elf = custom_target(p[0] + '.elf',
       input : ['progs/crt0.S', 'progs' / p[0] + '.c'],
       output : p[0] + '.elf',
-      depend_files : [prog_lds, 'progs/prog.h', 'boardprog.h'],
+      depend_files : [prog_lds, 'progs/prog.h', 'boardprog.h', 'headers/pll.h'],
       command : [prog_gcc, '-m68000', '-O2', '-mpcrel', '-fpic',
                  '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
                  '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',

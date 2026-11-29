@@ -9,6 +9,7 @@
 #include <termios.h>
 #include <string.h>
 #include <unistd.h>
+#include <math.h>
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -24,6 +25,7 @@
 #include "systemcontrol.h"
 #include "gpio.h"
 #include "dramcontroller.h"
+#include "pll.h"
 #include "chipselect.h"
 #include "ice.h"
 #include "rtc.h"
@@ -729,6 +731,7 @@ static void printhelp() {
 			"fu\t- flash upload: write a file at the flash base (U-Boot) or at:\t<file> [<address>]\n"
 			"ue\t- upload elf\n"
 			"fw\t- flash write, from RAM:\t<src start> <dst start> <len>\n"
+			"clk\t- SYSCLK of a VZ in MHz, the line staying at 115200 (above 33.16 is overclocking):\t<MHz>\n"
 			"d\t- disassemble:\t<start address> <len>\n"
 			"r\t- run, start executing from address, read input:\t <address>\n"
 			"rt\t- return test, does the bootloader come back from code it runs:\t[ibuff|ram|a1 [<address> [<seconds>]]]\n"
@@ -1168,6 +1171,85 @@ static void cmd_returntest(char* command) {
 			bail();
 		}
 	}
+}
+
+/*
+ * SYSCLK of a VZ, through progs/clock.c: the PLL multiplier, the prescalers
+ * and UART 1's divisor, so the line stays at 115200. The prescalers stay
+ * set wherever they can (both up to 16.58 MHz, PRESC1 up to 33.16 MHz) and
+ * the PLL makes up the rest: 2 * (14 * (P + 1) + Q + 1) * 32.768 kHz with
+ * 1 < Q < 14 and a multiplier of at least 794, up to its reset 66.32 MHz.
+ * Above 33.16 MHz PRESC1 is cleared, which the manual says must stay set.
+ */
+#define CLOCK_LOAD	0x10000
+
+static void cmd_clock(char* command) {
+	double mhz = 0, err;
+	uint32_t n, q, p, div, pll, sys, presc;
+	uint16_t pllcr;
+	int c;
+
+	if (sscanf(command + 3, " %lf", &mhz) != 1 || mhz < 6.5 || mhz > 66.33) {
+		printf("clk MHZ: 6.5 to 66.32 (16.58 and 33.16 at the PLL's reset frequency)\n");
+		return;
+	}
+	if (mhz <= 16.59) {
+		div = 4;
+		pllcr = PLLCR_SEL | PLLCR_PRESC1 | PLLCR_PRESC2;
+	} else if (mhz <= 33.17) {
+		div = 2;
+		pllcr = PLLCR_SEL | PLLCR_PRESC1;
+	} else {
+		div = 1;
+		pllcr = PLLCR_SEL;
+	}
+	/*
+	 * The multiplier within 2% of the request that puts UART 1 nearest
+	 * 115200: its prescaler is an integer, the PLL's steps 65.5 kHz
+	 */
+	uint32_t want = (uint32_t) (mhz * 1e6 * div / 65536 + 0.5), best = 0;
+	double besterr = 100;
+	for (n = want - want / 50; n <= want + want / 50; n++) {
+		if (n < 397 || n > 1012 || (n - 1) % 14 < 2)	/* Q 0 or 1 */
+			continue;
+		sys = 2 * n * 32768 / div;
+		presc = (sys + 16 * 115200 / 2) / (16 * 115200);
+		err = 100.0 * ((double) sys / presc / 16 / 115200 - 1);
+		if (presc >= 2 && presc <= 65 && fabs(err) < fabs(besterr) - 0.01) {
+			best = n;
+			besterr = err;
+		}
+	}
+	if (!best) {
+		printf("no PLL setting with a UART prescaler for 115200 near %.2f MHz\n", mhz);
+		return;
+	}
+	n = best;
+	err = besterr;
+	q = (n - 1) % 14;
+	p = (n - 1 - q) / 14 - 1;
+	pll = 2 * n * 32768;
+	sys = pll / div;
+	presc = (sys + 16 * 115200 / 2) / (16 * 115200);
+
+	uint32_t params[] = {
+		[CLOCK_PLLFSR] = PLLFSR_QC(q) | PLLFSR_PC(p),
+		[CLOCK_PLLCR] = pllcr,
+		[CLOCK_UBAUD] = 65 - presc,
+	};
+	printf("SYSCLK %.4f MHz: PLL %.4f MHz (P 0x%02"PRIx32", Q %"PRIu32"), / %"PRIu32", UART prescaler %"PRIu32" (%+.2f%%)\n",
+			sys / 1e6, pll / 1e6, p, q, div, presc, err);
+	if (!prog_load(_binary_clock_start, _binary_clock_size, CLOCK_LOAD,
+			params, sizeof(params) / sizeof(params[0])))
+		return;
+	startat(CLOCK_LOAD, true);
+	while ((c = readbyte(3000)) >= 0 && c != 'E')
+		;
+	if (c != 'E' || !bootloaderback()) {
+		printf("the bootloader did not come back at %.2f MHz\n", sys / 1e6);
+		bail();
+	}
+	printf("done\n");
 }
 
 static void cmd_memorytest(char* command) {
@@ -1811,6 +1893,12 @@ static bool parsecmd(char* command) {
 		}
 		break;
 
+	case 'c':
+		if (!strncmp(command, "clk", 3))
+			cmd_clock(command);
+		else
+			printf("bad input\n");
+		break;
 	case 'r':
 		if (command[1] == 't')
 			cmd_returntest(command);

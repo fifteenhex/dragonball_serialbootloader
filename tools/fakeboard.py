@@ -15,6 +15,7 @@ Code it is told to run is recognised, not run: memtest answers as it
 would with good memory, flashprog as it would with 8M AMD chips
 (tests/memtest_sim.c and tests/flashprog_sim.c run the real things), and
 rt's program says 'D' after as long as its loop takes at 16.58 MHz.
+clk's program has its parameters printed.
 Nothing else is emulated.
 
 --emirq starts with EMIRQ latched in ICEMSR; unmasking MEMIQ in IMR while
@@ -148,6 +149,9 @@ def memtest(load):
     head = bytes(read(load + i) for i in range(2))
     if head == b"\x60\x00" and bytes(read(load + PROG_ID + i) for i in range(4)) == b"FLSH":
         return flashprog(load)
+    if head == b"\x60\x00" and bytes(read(load + PROG_ID + i) for i in range(4)) == b"CLCK":
+        print("clk: PLLFSR %04x PLLCR %04x UBAUD %04x" % tuple(param(load, i) for i in range(3)), flush=True)
+        return b"E"
     if head == b"\x2e\x3c":
         # rt's program: 18 cycles a turn at 16.58 MHz, then done
         count = int.from_bytes(bytes(read(load + 2 + i) for i in range(4)), "big")

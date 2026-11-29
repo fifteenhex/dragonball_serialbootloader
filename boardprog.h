@@ -36,6 +36,11 @@
 #define FLASHPROG_OP_PROGRAM	3	/* len bytes from src to addr, erased */
 #define FLASHPROG_OP_CRC	4	/* CRC-32 of [addr, addr + len) */
 
+/* clock: SYSCLK from these */
+#define CLOCK_PLLFSR		0
+#define CLOCK_PLLCR		1
+#define CLOCK_UBAUD		2
+
 #define FLASHPROG_CMDSET_INTEL	0x0001
 #define FLASHPROG_CMDSET_AMD	0x0002
 #define FLASHPROG_CMDSET_INTEL_EXT 0x0003
@@ -52,6 +57,8 @@ extern uint8_t _binary_memtest_start[];
 extern const unsigned int _binary_memtest_size;
 extern uint8_t _binary_flashprog_start[];
 extern const unsigned int _binary_flashprog_size;
+extern uint8_t _binary_clock_start[];
+extern const unsigned int _binary_clock_size;
 
 static inline void prog_put32(uint8_t* p, uint32_t v)
 {

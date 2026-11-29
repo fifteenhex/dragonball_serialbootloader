@@ -63,6 +63,23 @@ the instruction buffer, `rt ram` with an execution b-record naming it,
 `rt a1` through the instruction buffer with A1 changed before the jump.
 An address and a number of seconds to spin first may follow.
 
+## Clock
+
+`clk MHZ` sets the VZ's SYSCLK, from 6.5 to 66.32 MHz, and UART 1's
+divisor with it, so the line stays at 115200 and everything after runs
+at that speed: `mt` tests the SDRAM there. `progs/clock.c` keeps the
+prescalers set where they suffice (both up to 16.58 MHz, PRESC1 up to
+33.16 MHz) and otherwise changes the PLL as in the manual's Example 4-1:
+PLLFSR written on a CLK32 falling edge, the PLL turned off and the core
+stopped until timer 1, clocked from CLK32, interrupts. The tool picks,
+within 2% of the request, the PLL step that puts the UART nearest 115200;
+44.24, 49.74, 53.48 and 58.98 MHz are exact to 0.05%.
+
+The VZ is rated for 33.16 MHz; above that is overclocking, with
+prescaler 1 cleared against the manual. The vzads-dgp's SDRAM passes
+`mt` at 53.48 MHz and loses row address bits at 58.98. A reset puts the
+board back at 16.58 MHz.
+
 ## Flash
 
 The flash is the CFI chip at the board's flash base (0x1000000 on
@@ -83,7 +100,7 @@ flash after a reset without EMUBRK held low.
 ## Programs run on the board
 
 `progs/` holds what the tool loads into the SDRAM and runs: the memory
-test and the flash operations. They are C with a small entry
+test, the flash operations and the clock change. They are C with a small entry
 (`progs/crt0.S`) that saves every register, runs `main()` on a stack of
 its own and goes back to the bootloader; the header the host patches is
 in `boardprog.h`. They are position independent (`-mpcrel`).
@@ -93,8 +110,8 @@ as Buildroot's does with its patch (Debian's does not):
 
     meson setup build -Dm68k_prog_cross_prefix=<sdk>/bin/m68k-buildroot-linux-gnu-
 
-Without that the checked in `memtest_prebuilt.c` and
-`flashprog_prebuilt.c` are used. They cannot use libgcc, which is built
+Without that the checked in `memtest_prebuilt.c`,
+`flashprog_prebuilt.c` and `clock_prebuilt.c` are used. They cannot use libgcc, which is built
 for the 68060 in that SDK, so no 32-bit multiplication or division.
 
 `meson test` runs them on Musashi's 68000: the memory test against a
@@ -108,7 +125,8 @@ bootloader gets its registers back.
 (`bootloader --port=` what it prints), for trying the tool without one;
 `--emirq` starts it with that interrupt latched, and `--memfail` makes
 the memory test report a failure. It answers the flash operations as
-8M AMD chips, one at any address.
+8M AMD chips, one at any address, and prints the clock change's
+parameters.
 
 ## With a crumpet
 
