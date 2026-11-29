@@ -34,8 +34,8 @@ taken as a level 7 interrupt with nothing behind the vector table.
 ## Memory test
 
 `mt` tests the board's SDRAM on the board itself (`mt 0xSTART LEN` for
-another range). `memtest.S` is loaded into the SDRAM and run there, and
-reports over the UART:
+another range). The memory test (`progs/memtest.c`) is loaded into the
+SDRAM and run there, and reports over the UART:
 
 1. data bus: walking ones and zeros
 2. byte lanes: byte and word writes and reads in every position of a long
@@ -48,14 +48,14 @@ value no other has. It cannot test the memory it runs from, so the top
 4K is checked from here through b-records first, the test runs from
 there over everything below, then from the bottom over the top 4K. It
 stops at the first failure and says which data line, byte lane or
-address line it points at. All 32M takes about a minute and a half at
-16.58 MHz, more with the SDRAM's wait states. `ms` is the older test
+address line it points at. All 32M takes about two minutes at 16.58 MHz,
+more with the SDRAM's wait states. `ms` is the older test
 driven from here, b-record by b-record; it takes hours.
 
 The bootloader keeps its state in D0-D6, A0 and A1 (the manual lists
 only D0-D6 and A0). Code that returns to it with `jmp 0xffffff5a` must
-leave those as they were; the memory test saves and restores every
-register.
+leave those as they were; the programs in `progs/` save and restore
+every register.
 
 `rt` runs a program that jumps back to the bootloader and reports
 whether the bootloader answers afterwards: `rt ibuff` starts it through
@@ -63,15 +63,70 @@ the instruction buffer, `rt ram` with an execution b-record naming it,
 `rt a1` through the instruction buffer with A1 changed before the jump.
 An address and a number of seconds to spin first may follow.
 
-`meson test` runs `memtest.S` on Musashi's 68000 against a pretend SDRAM
-(`tests/memtest_sim.c`): good memory, and each kind of fault the test is
-meant to find, checking it reports the right test and address and gives
-the bootloader its registers back.
+## Clock
+
+`clk MHZ` sets the VZ's SYSCLK, from 6.5 to 66.32 MHz, and UART 1's
+divisor with it, so the line stays at 115200 and everything after runs
+at that speed: `mt` tests the SDRAM there. `progs/clock.c` keeps the
+prescalers set where they suffice (both up to 16.58 MHz, PRESC1 up to
+33.16 MHz) and otherwise changes the PLL as in the manual's Example 4-1:
+PLLFSR written on a CLK32 falling edge, the PLL turned off and the core
+stopped until timer 1, clocked from CLK32, interrupts. The tool picks,
+within 2% of the request, the PLL step that puts the UART nearest 115200;
+44.24, 49.74, 53.48 and 58.98 MHz are exact to 0.05%.
+
+The VZ is rated for 33.16 MHz; above that is overclocking, with
+prescaler 1 cleared against the manual. The vzads-dgp's SDRAM passes
+`mt` at 53.48 MHz and loses row address bits at 58.98. A reset puts the
+board back at 16.58 MHz.
+
+## Flash
+
+The flash is the CFI chip at the board's flash base (0x1000000 on
+`vzads`, 0x2000000 on `vzads-dgp`), 16 bit, with the AMD or the Intel
+command set. The work is done on the board by `progs/flashprog.c`.
+
+| Command | |
+|---------|-|
+| `fi [0xADDR]` | the chip's IDs, size, command set and blocks; at ADDR instead to look for another chip |
+| `fe 0xADDR LEN` | erase the blocks the range touches |
+| `fw 0xSRC 0xDST LEN` | from RAM to the flash: erase, program, compare CRCs |
+| `fu FILE [0xADDR]` | write a file at the flash base (U-Boot), or at ADDR, through RAM at 0x100000 |
+
+`fu` checks the upload's CRC in RAM against the file's before writing,
+and the flash's after. A U-Boot built for the board starts from the
+flash after a reset without EMUBRK held low.
+
+## Programs run on the board
+
+`progs/` holds what the tool loads into the SDRAM and runs: the memory
+test, the flash operations and the clock change. They are C with a small entry
+(`progs/crt0.S`) that saves every register, runs `main()` on a stack of
+its own and goes back to the bootloader; the header the host patches is
+in `boardprog.h`. They are position independent (`-mpcrel`).
+
+They need a gcc that keeps word and long accesses aligned on the 68000,
+as Buildroot's does with its patch (Debian's does not):
+
+    meson setup build -Dm68k_prog_cross_prefix=<sdk>/bin/m68k-buildroot-linux-gnu-
+
+Without that the checked in `memtest_prebuilt.c`,
+`flashprog_prebuilt.c` and `clock_prebuilt.c` are used. They cannot use libgcc, which is built
+for the 68060 in that SDK, so no 32-bit multiplication or division.
+
+`meson test` runs them on Musashi's 68000: the memory test against a
+pretend SDRAM (`tests/memtest_sim.c`) with good memory and each kind of
+fault it is meant to find, and the flash operations against pretend AMD
+and Intel chips (`tests/flashprog_sim.c`) with and without faults,
+checking what they report, what they leave in memory and that the
+bootloader gets its registers back.
 
 `tools/fakeboard.py` is a pretend board in bootstrap mode on a pty
 (`bootloader --port=` what it prints), for trying the tool without one;
 `--emirq` starts it with that interrupt latched, and `--memfail` makes
-the memory test report a failure.
+the memory test report a failure. It answers the flash operations as
+8M AMD chips, one at any address, and prints the clock change's
+parameters.
 
 ## With a crumpet
 

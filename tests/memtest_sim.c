@@ -14,7 +14,7 @@
 #include <string.h>
 
 #include "m68k.h"
-#include "memtest.h"
+#include "boardprog.h"
 
 #define UTX1		0xfff906
 #define STAGE		0x1000	/* where the program runs from, as the host does it */
@@ -164,7 +164,9 @@ static struct result run(uint32_t load, uint32_t start, uint32_t end)
 
 	memset(ram, 0, ramsize);
 	memcpy(ram + load, _binary_memtest_start, _binary_memtest_size);
-	memtest_patch(ram + load, load, start, end);
+	prog_patch(ram + load, load);
+	prog_param(ram + load, MEMTEST_START, start);
+	prog_param(ram + load, MEMTEST_END, end);
 	testend = end;
 	outlen = 0;
 	stray = 0;
@@ -204,10 +206,10 @@ static struct result run(uint32_t load, uint32_t start, uint32_t end)
 		static uint8_t ref[4096];
 
 		memcpy(ref, _binary_memtest_start, _binary_memtest_size);
-		memtest_patch(ref, load, start, end);
-		r.intact = !memcmp(ram + load + MEMTEST_HEADER,
-				   ref + MEMTEST_HEADER,
-				   _binary_memtest_size - MEMTEST_HEADER);
+		prog_patch(ref, load);
+		r.intact = !memcmp(ram + load + PROG_HEADER,
+				   ref + PROG_HEADER,
+				   _binary_memtest_size - PROG_HEADER);
 	}
 
 	for (i = 0; i < outlen; i++) {
@@ -334,7 +336,7 @@ int main(void)
 
 		memset(ram, 0, ramsize);
 		memcpy(ram + load, returntest_prog, sizeof(returntest_prog));
-		memtest_put32(ram + load + RETURNTEST_COUNT, 1000);
+		prog_put32(ram + load + RETURNTEST_COUNT, 1000);
 		outlen = 0;
 		stray = 0;
 		for (i = 0; i < sizeof(ibuff); i += 2) {

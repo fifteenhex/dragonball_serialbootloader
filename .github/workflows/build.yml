@@ -28,9 +28,8 @@ jobs:
       - if: matrix.blobs == 'enabled'
         run: |
           diff -u readbytes_prebuilt.c build/readbytes.c
-          diff -u memtest_prebuilt.c build/memtest.c
 
-      # memtest.S on an emulated 68000, against good memory and broken
+      # the board programs on an emulated 68000, against good and broken hardware
       - run: meson test -C build --print-errorlogs
 
       - uses: actions/upload-artifact@v7
